@@ -2,7 +2,13 @@
 
 Release notes for psqlODBC, converted from docs/release.html and docs/release-7.3.html.
 
-## Unreleased
+## 18.00.0008
+
+This release fixes the following vulnerabilities. All releases before 18.00.0008 are affected.
+
+- Another local user can read the driver's log files or make it write into the victim's own files (incomplete fix for CVE-2026-120066) (CVE-2026-138404, [GHSA-g696-gg8r-7j45](https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-g696-gg8r-7j45), CVSS 3.1 6.3 Medium)
+- Debug log records the database password under several spellings of the keyword, and the length of masked passwords (CVE-2026-138405, [GHSA-vj88-7qrf-48fg](https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-vj88-7qrf-48fg), CVSS 3.1 5.0 Medium)
+- Another local user's pgenlist.dll runs in the application (CVE-2026-138406, [GHSA-xqhj-2prq-g662](https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-xqhj-2prq-g662), CVSS 3.1 7.3 High)
 
 Behavior changes:
 
