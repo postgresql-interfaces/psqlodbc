@@ -684,6 +684,56 @@ get_DSN_or_Driver(ConnInfo *ci, const char *attribute, const char *value)
 	return found;
 }
 
+/*
+ * Every keyword copyConnAttributes() recognises, in the order it tests
+ * them, leaving out the ones in its commented-out branches. hide_password() masks the value of any keyword not in it, so a
+ * keyword that copyConnAttributes() learns and this list does not only
+ * has its value masked in the debug log.
+ */
+static const char *const known_conn_keywords[] = {
+	"DSN", "driver", INI_KDESC, INI_DATABASE, ABBR_DATABASE, INI_SERVER,
+	SPEC_SERVER, INI_USERNAME, INI_UID, INI_PASSWORD, "pwd", INI_PORT,
+	INI_READONLY, ABBR_READONLY, INI_PROTOCOL, ABBR_PROTOCOL,
+	INI_SHOWOIDCOLUMN, ABBR_SHOWOIDCOLUMN, INI_FAKEOIDINDEX,
+	ABBR_FAKEOIDINDEX, INI_ROWVERSIONING, ABBR_ROWVERSIONING,
+	INI_SHOWSYSTEMTABLES, ABBR_SHOWSYSTEMTABLES, INI_CONNSETTINGS,
+	ABBR_CONNSETTINGS, INI_PQOPT, ABBR_PQOPT, INI_UPDATABLECURSORS,
+	ABBR_UPDATABLECURSORS, INI_LFCONVERSION, ABBR_LFCONVERSION,
+	INI_TRUEISMINUS1, ABBR_TRUEISMINUS1, INI_INT8AS, INI_NUMERIC_AS,
+	ABBR_NUMERIC_AS, INI_BYTEAASLONGVARBINARY, ABBR_BYTEAASLONGVARBINARY,
+	INI_USESERVERSIDEPREPARE, ABBR_USESERVERSIDEPREPARE,
+	INI_LOWERCASEIDENTIFIER, ABBR_LOWERCASEIDENTIFIER, INI_KEEPALIVETIME,
+	ABBR_KEEPALIVETIME, INI_KEEPALIVEINTERVAL, ABBR_KEEPALIVEINTERVAL,
+	INI_BATCHSIZE, ABBR_BATCHSIZE, INI_OPTIONAL_ERRORS, ABBR_OPTIONAL_ERRORS,
+	INI_IGNORETIMEOUT, ABBR_IGNORETIMEOUT, INI_SSLMODE, ABBR_SSLMODE,
+	INI_ABBREVIATE,
+#ifdef	_HANDLE_ENLIST_IN_DTC_
+	INI_XAOPT,
+#endif /* _HANDLE_ENLIST_IN_DTC_ */
+	INI_EXTRAOPTIONS, INI_FETCH, ABBR_FETCH,
+	INI_DEBUG, ABBR_DEBUG, INI_COMMLOG, ABBR_COMMLOG,
+	INI_UNKNOWNSIZES, ABBR_UNKNOWNSIZES, INI_LIE, INI_PARSE, ABBR_PARSE,
+	INI_USEDECLAREFETCH, ABBR_USEDECLAREFETCH, INI_MAXVARCHARSIZE,
+	ABBR_MAXVARCHARSIZE, INI_MAXLONGVARCHARSIZE, ABBR_MAXLONGVARCHARSIZE,
+	INI_TEXTASLONGVARCHAR, ABBR_TEXTASLONGVARCHAR, INI_UNKNOWNSASLONGVARCHAR,
+	ABBR_UNKNOWNSASLONGVARCHAR, INI_BOOLSASCHAR, ABBR_BOOLSASCHAR,
+	INI_EXTRASYSTABLEPREFIXES, ABBR_EXTRASYSTABLEPREFIXES,
+	INI_FETCHREFCURSORS, ABBR_FETCHREFCURSORS,
+	NULL
+};
+
+/* Does copyConnAttributes() recognise the keyword of keylen bytes? */
+BOOL
+is_known_conn_keyword(const char *keyword, size_t keylen)
+{
+	const char *const *k;
+
+	for (k = known_conn_keywords; NULL != *k; k++)
+		if (strlen(*k) == keylen && strnicmp(keyword, *k, keylen) == 0)
+			return TRUE;
+	return FALSE;
+}
+
 BOOL
 copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 {
@@ -706,7 +756,8 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 		NULL_THE_NAME(ci->password);
 		ci->password = decode_or_remove_braces(value);
 #ifndef FORCE_PASSWORDE_DISPLAY
-		MYLOG(0, "key='%s' value='xxxxxxxx'\n", attribute);
+		MYLOG(0, "key='%s' value='" REDACTED_CONNINFO_VALUE "'\n",
+			  attribute);
 		printed = TRUE;
 #endif
 	}
@@ -915,9 +966,14 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 	else
 		found = FALSE;
 
-	if (!printed)
-		MYLOG(0, "key='%s' value='%s'%s\n", attribute,
-			value, found ? NULL_STRING : " not found");
+	/*
+	 * The value of a keyword that isn't recognized can be anything, e.g. the
+	 * password after a misspelled " PWD" or "PWD ", so don't log it.
+	 */
+	if (!found)
+		MYLOG(0, "key='%s' not found\n", attribute);
+	else if (!printed)
+		MYLOG(0, "key='%s' value='%s'\n", attribute, value);
 
 	return found;
 }

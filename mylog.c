@@ -38,6 +38,7 @@
 #define	GENERAL_ERRNO_SET(e)	SetLastError(e)
 #include <process.h>			/* Byron: is this where Windows keeps def.
 								 * of getpid ? */
+#include "win_logfile.h"
 #endif
 
 #ifdef WIN32
@@ -58,9 +59,12 @@
 /*
  * Open a log file for appending. The default log directory is world-writable
  * (/tmp) and the file name is predictable, so another local user can create
- * the path first. O_NOFOLLOW refuses a symlink. An existing file is used only
- * if it is a regular file owned by this user, and its mode is set to 0600, so
- * other users cannot read the query text and connection metadata in the log.
+ * the path first. O_NOFOLLOW refuses a symlink, and O_NONBLOCK keeps a FIFO
+ * from blocking the open. An existing file is used only if it is a regular
+ * file owned by this user with no other hard link (one could lead to any file
+ * of this user's), and its mode is set to 0600, so other users cannot read
+ * the query text and connection metadata in the log.
+ * On Windows win_logfile_fopen() does the same with an owner-only DACL.
  * Returning NULL makes the caller fall back to the home directory.
  */
 static FILE *
@@ -69,16 +73,20 @@ logfile_fopen(const char *filename)
 #ifndef WIN32
 	struct stat	st;
 	FILE	   *fp;
+	int			flags;
 	int			fd = open(filename,
-						  O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW,
+						  O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW |
+						  O_NONBLOCK,
 						  S_IRUSR | S_IWUSR);
 
 	if (fd < 0)
 		return NULL;
 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-		st.st_uid != geteuid() ||
+		st.st_uid != geteuid() || st.st_nlink != 1 ||
 		((st.st_mode & (S_IRWXG | S_IRWXO)) != 0 &&
-		 fchmod(fd, S_IRUSR | S_IWUSR) != 0))
+		 fchmod(fd, S_IRUSR | S_IWUSR) != 0) ||
+		(flags = fcntl(fd, F_GETFL)) == -1 ||
+		fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) != 0)
 	{
 		close(fd);
 		return NULL;
@@ -88,7 +96,7 @@ logfile_fopen(const char *filename)
 		close(fd);
 	return fp;
 #else
-	return fopen(filename, PG_BINARY_A);
+	return win_logfile_fopen(filename);
 #endif /* WIN32 */
 }
 

@@ -329,6 +329,7 @@ void		makeConnectString(char *connect_string, size_t bufsize, const ConnInfo *ci
 void		encode(const pgNAME, char *out, int outlen);
 BOOL		get_DSN_or_Driver(ConnInfo *ci, const char *attribute, const char *value);
 BOOL		copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value);
+BOOL		is_known_conn_keyword(const char *keyword, size_t keylen);
 int	getDriverNameFromDSN(const char *dsn, char *driver_name, int namelen);
 UInt4	getExtraOptions(const ConnInfo *);
 BOOL	setExtraOptions(ConnInfo *, const char *str, const char *format);

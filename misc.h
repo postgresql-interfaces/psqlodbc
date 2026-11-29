@@ -98,6 +98,9 @@ FUNCTION_BEGIN_MACRO \
 FUNCTION_END_MACRO
 
 
+/* What the debug logs show in place of a secret, whatever its length */
+#define	REDACTED_CONNINFO_VALUE	"xxxxx"
+
 /*
  * Return a malloc'd copy of a connection string with password values masked,
  * for safe logging.  The caller must free() the result.

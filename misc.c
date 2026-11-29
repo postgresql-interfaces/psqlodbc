@@ -14,6 +14,7 @@
 
 #include "psqlodbc.h"
 #include "misc.h"
+#include "dlg_specific.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -415,6 +416,14 @@ is_sensitive_conninfo_param(const char *keyword)
 	return is_sensitive_conninfo_keyword(keyword, keyword ? strlen(keyword) : 0);
 }
 
+/* Copy n bytes from s to o and return the end of the copy. */
+static char *
+copy_bytes(char *o, const char *s, size_t n)
+{
+	memcpy(o, s, n);
+	return o + n;
+}
+
 /* is_sensitive_conninfo_param() for a keyword of len bytes */
 BOOL
 is_sensitive_conninfo_keyword(const char *keyword, size_t len)
@@ -442,55 +451,59 @@ is_sensitive_conninfo_keyword(const char *keyword, size_t len)
 }
 
 /*
- * Replace with 'x' the secret values in the libpq connection string from p
- * to end, following libpq's rules: a keyword, optional white space, '=',
- * optional white space, and a value that ends at white space or, when it
- * starts with a single quote, at the next unescaped one. A backslash
- * escapes the next character in both kinds of value. What doesn't parse
- * as that is masked from there to end, since libpq may still read part of
- * it as a value.
+ * Copy the libpq connection string from p to end to o, with the value of
+ * every secret keyword replaced by REDACTED_CONNINFO_VALUE, and return the
+ * end of the copy. The values follow libpq's rules: a keyword, optional
+ * white space, '=', optional white space, and a value that ends at white
+ * space or, when it starts with a single quote, at the next unescaped one.
+ * A backslash escapes the next character in both kinds of value. What
+ * doesn't parse as that is masked from there to end, since libpq can
+ * read part of it as a value.
+ *
+ * A masked value takes the same room whatever its length, so the log does
+ * not show how long the secret is. o needs room for every masked value.
  */
-static void
-mask_conninfo_secrets(char *p, const char *end)
+static char *
+mask_conninfo_secrets(const char *p, const char *end, char *o)
 {
 	while (p < end)
 	{
-		const char *keyword;
+		const char *start = p, *keyword, *value;
 		size_t		keylen;
 		BOOL		secret;
 
 		while (p < end && isspace((unsigned char) *p))
 			p++;
-		if (p >= end)
-			break;
 		keyword = p;
 		while (p < end && '=' != *p && !isspace((unsigned char) *p))
 			p++;
 		keylen = p - keyword;
 		while (p < end && isspace((unsigned char) *p))
 			p++;
-		if (p >= end || '=' != *p)
+		if (p >= end)
 		{
-			for (; p < end; p++)
-				*p = 'x';
+			/* a keyword without '=', and no value after it to mask */
+			o = copy_bytes(o, start, p - start);
 			break;
+		}
+		if ('=' != *p)
+		{
+			o = copy_bytes(o, start, p - start);
+			return copy_bytes(o, REDACTED_CONNINFO_VALUE,
+							  strlen(REDACTED_CONNINFO_VALUE));
 		}
 		p++;
 		while (p < end && isspace((unsigned char) *p))
 			p++;
 		secret = is_sensitive_conninfo_keyword(keyword, keylen);
+		o = copy_bytes(o, start, p - start);
+		value = p;
 		if (p < end && '\'' == *p)
 		{
 			for (p++; p < end && '\'' != *p; p++)
 			{
 				if ('\\' == *p && p + 1 < end)
-				{
-					if (secret)
-						*p = 'x';
 					p++;
-				}
-				if (secret)
-					*p = 'x';
 			}
 			if (p < end)
 				p++;			/* the closing quote */
@@ -500,16 +513,26 @@ mask_conninfo_secrets(char *p, const char *end)
 			for (; p < end && !isspace((unsigned char) *p); p++)
 			{
 				if ('\\' == *p && p + 1 < end)
-				{
-					if (secret)
-						*p = 'x';
 					p++;
-				}
-				if (secret)
-					*p = 'x';
 			}
 		}
+		if (secret)
+			o = copy_bytes(o, REDACTED_CONNINFO_VALUE,
+						   strlen(REDACTED_CONNINFO_VALUE));
+		else
+			o = copy_bytes(o, value, p - value);
 	}
+	return o;
+}
+
+/*
+ * The room a masked copy of a string of len bytes needs: every masked
+ * value may be shorter than the mask, and each needs an '=' before it.
+ */
+static size_t
+masked_size(size_t len)
+{
+	return len + (len / 2 + 2) * strlen(REDACTED_CONNINFO_VALUE) + 1;
 }
 
 /*
@@ -542,31 +565,54 @@ attribute_value_end(char *value)
 	return p;
 }
 
+/* Does a connection string keyword look like it names a password? */
+static BOOL
+keyword_names_secret(const char *keyword, size_t keylen)
+{
+	static const char *const marks[] = { "pwd", "pass" };
+	size_t	i, j;
+
+	for (i = 0; i < sizeof(marks) / sizeof(marks[0]); i++)
+	{
+		size_t	mlen = strlen(marks[i]);
+
+		for (j = 0; j + mlen <= keylen; j++)
+			if (strnicmp(keyword + j, marks[i], mlen) == 0)
+				return TRUE;
+	}
+	return FALSE;
+}
+
 /*
  * Return a malloc'd copy of a connection string with its secrets masked,
  * so that the debug logs (MyLog and CommLog) can be shared without the
  * database credentials. The string is read by the driver's rules for
  * attributes: "keyword=value" pairs separated by ';', where a value that
  * starts with '{' runs to its closing '}' and "}}" stands for one '}'.
- * The whole value of PWD and Password is masked, and the secrets libpq
- * reads in the value of pqopt (see mask_conninfo_secrets()).
+ * The whole value of PWD, Password, of any keyword that looks like one
+ * (Passwd, sslpassword, ...) and of any keyword the driver does not
+ * recognise is replaced by REDACTED_CONNINFO_VALUE, braces included, and so
+ * are the secrets libpq reads in the value of pqopt (see
+ * mask_conninfo_secrets()).
  *
  * The caller is responsible for free()ing the returned string.
  */
 char *
 hide_password(const char *str)
 {
-	char	   *outstr, *p;
+	char	   *outstr, *o, *p;
 
 	if (!str)
 		return NULL;
-	outstr = strdup(str);
+	outstr = malloc(masked_size(strlen(str)));
 	if (!outstr)
 		return NULL;
-	for (p = outstr; *p; )
+	o = outstr;
+	for (p = (char *) str; *p; )
 	{
-		char	   *keyword = p, *value, *end;
+		char	   *attr = p, *keyword = p, *value, *end, *next;
 		size_t		keylen;
+		BOOL		known;
 
 		while (*p && '=' != *p && ';' != *p)
 			p++;
@@ -575,34 +621,74 @@ hide_password(const char *str)
 			/* an attribute without a value */
 			if (*p)
 				p++;
+			o = copy_bytes(o, attr, p - attr);
 			continue;
 		}
 		keylen = p - keyword;
+		/*
+		 * The driver matches the keyword as written, blanks included, so
+		 * look it up before trimming them.
+		 */
+		known = is_known_conn_keyword(keyword, keylen);
 		value = p + 1;
 		end = attribute_value_end(value);
-		if ((keylen == 3 && strnicmp(keyword, "PWD", 3) == 0) ||
-			(keylen == 8 && strnicmp(keyword, "Password", 8) == 0))
-		{
-			for (p = value; p < end; p++)
-				*p = 'x';
-		}
-		else if ((keylen == 5 && strnicmp(keyword, "pqopt", 5) == 0) ||
-				 (keylen == 2 && strnicmp(keyword, "D5", 2) == 0))
-		{
-			if ('{' == *value)
-				mask_conninfo_secrets(value + 1, end);
-			else
-				mask_conninfo_secrets(value, end);
-		}
 		/* past the closing brace, then to the next attribute */
-		p = end;
-		if ('}' == *p)
-			p++;
-		while (*p && ';' != *p)
-			p++;
-		if (*p)
-			p++;
+		next = end;
+		if ('}' == *next)
+			next++;
+		while (*next && ';' != *next)
+			next++;
+		if (*next)
+			next++;
+		/* " PWD" and "PWD " aren't keywords, but can hold the password */
+		while (keylen > 0 && isspace((UCHAR) *keyword))
+		{
+			keyword++;
+			keylen--;
+		}
+		while (keylen > 0 && isspace((UCHAR) keyword[keylen - 1]))
+			keylen--;
+		if (keyword_names_secret(keyword, keylen))
+		{
+			o = copy_bytes(o, attr, value - attr);
+			o = copy_bytes(o, REDACTED_CONNINFO_VALUE,
+						   strlen(REDACTED_CONNINFO_VALUE));
+			if ('{' == *value && '}' == *end)
+				end++;
+			o = copy_bytes(o, end, next - end);
+		}
+		else if (known &&
+				 ((keylen == 5 && strnicmp(keyword, "pqopt", 5) == 0) ||
+				  (keylen == 2 && strnicmp(keyword, "D5", 2) == 0)))
+		{
+			o = copy_bytes(o, attr, value - attr);
+			if ('{' == *value)
+			{
+				*o++ = '{';
+				o = mask_conninfo_secrets(value + 1, end, o);
+			}
+			else
+				o = mask_conninfo_secrets(value, end, o);
+			o = copy_bytes(o, end, next - end);
+		}
+		else if (!known)
+		{
+			/*
+			 * The value of a keyword the driver ignores can be anything,
+			 * such as the password after a misspelled "Pasword".
+			 */
+			o = copy_bytes(o, attr, value - attr);
+			o = copy_bytes(o, REDACTED_CONNINFO_VALUE,
+						   strlen(REDACTED_CONNINFO_VALUE));
+			if ('{' == *value && '}' == *end)
+				end++;
+			o = copy_bytes(o, end, next - end);
+		}
+		else
+			o = copy_bytes(o, attr, next - attr);
+		p = next;
 	}
+	*o = '\0';
 	return outstr;
 }
 
@@ -615,16 +701,26 @@ hide_password(const char *str)
 char *
 hide_conninfo_secrets(const char *value)
 {
-	char	   *outstr;
+	char	   *outstr, *o;
+	size_t		len;
 
 	if (!value)
 		return NULL;
-	outstr = strdup(value);
+	len = strlen(value);
+	outstr = malloc(masked_size(len));
 	if (!outstr)
 		return NULL;
-	if ('{' == outstr[0])
-		mask_conninfo_secrets(outstr + 1, attribute_value_end(outstr));
+	o = outstr;
+	if ('{' == value[0])
+	{
+		const char *end = attribute_value_end((char *) value);
+
+		*o++ = '{';
+		o = mask_conninfo_secrets(value + 1, end, o);
+		o = copy_bytes(o, end, strlen(end));
+	}
 	else
-		mask_conninfo_secrets(outstr, outstr + strlen(outstr));
+		o = mask_conninfo_secrets(value, value + len, o);
+	*o = '\0';
 	return outstr;
 }

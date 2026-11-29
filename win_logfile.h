@@ -1,0 +1,135 @@
+/*-------
+ * Module:			win_logfile.h
+ *
+ * Description:		Opens a log file on Windows so that only its owner, SYSTEM
+ *					and Administrators can read it.  Included by mylog.c and
+ *					pgxalib.cpp, which keep their own logs.
+ *
+ * Comments:		See "readme.txt" for copyright and license information.
+ *-------
+ */
+#ifndef	__WIN_LOGFILE_H__
+#define	__WIN_LOGFILE_H__
+
+#ifdef	WIN32
+#include <windows.h>
+#include <sddl.h>
+#include <aclapi.h>
+#include <io.h>
+#include <fcntl.h>
+#include <stdio.h>
+
+#pragma comment(lib, "advapi32")
+
+/*
+ * A protected DACL: no entry is inherited from the directory, and only
+ * the file's owner, SYSTEM and Administrators have access.
+ */
+#define	WIN_LOGFILE_SDDL	"D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)"
+
+/*
+ * Is sid the user or the default owner of the token this thread runs as?
+ * An elevated process creates its files with the Administrators group as
+ * their owner, so without the default owner it would refuse its own log
+ * file the next time it opened it.
+ */
+static BOOL
+win_logfile_is_mine(PSID sid)
+{
+	HANDLE	token;
+	BYTE	buf[256];
+	DWORD	len;
+	BOOL	mine = FALSE;
+
+	if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token) &&
+		!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+		return FALSE;
+	if (GetTokenInformation(token, TokenUser, buf, sizeof(buf), &len) &&
+		EqualSid(sid, ((TOKEN_USER *) buf)->User.Sid))
+		mine = TRUE;
+	else if (GetTokenInformation(token, TokenOwner, buf, sizeof(buf), &len) &&
+		EqualSid(sid, ((TOKEN_OWNER *) buf)->Owner))
+		mine = TRUE;
+	CloseHandle(token);
+	return mine;
+}
+
+/*
+ * Open a log file for appending.  The default log folder is the root of
+ * drive C:, where a file created by a service or an elevated process would
+ * inherit an ACL that lets every local user read and modify it, so create it
+ * with WIN_LOGFILE_SDDL.  Like the POSIX code, refuse anything but a plain
+ * file (a reparse point or a folder), use an existing file only if this user
+ * or the default owner of its files owns it (see win_logfile_is_mine()),
+ * and reset its DACL.  Returns NULL on failure.
+ */
+static FILE *
+win_logfile_fopen(const char *filename)
+{
+	PSECURITY_DESCRIPTOR	sd = NULL;
+	SECURITY_ATTRIBUTES	sa;
+	PACL	dacl = NULL;
+	BOOL	present = FALSE, defaulted = FALSE, existed;
+	BY_HANDLE_FILE_INFORMATION	info;
+	HANDLE	h;
+	FILE	*fp = NULL;
+	int		fd;
+
+	if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(
+			WIN_LOGFILE_SDDL, SDDL_REVISION_1, &sd, NULL))
+		return NULL;
+	sa.nLength = sizeof(sa);
+	sa.lpSecurityDescriptor = sd;
+	sa.bInheritHandle = FALSE;
+	h = CreateFileA(filename, GENERIC_WRITE | READ_CONTROL | WRITE_DAC,
+					FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS,
+					FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	existed = (ERROR_ALREADY_EXISTS == GetLastError());
+	if (INVALID_HANDLE_VALUE == h)
+		goto cleanup;
+	/* another hard link could lead to any file of this user's */
+	if (!GetFileInformationByHandle(h, &info) ||
+		0 != (info.dwFileAttributes &
+			  (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+		1 != info.nNumberOfLinks)
+		goto close_handle;
+	if (existed)
+	{
+		PSID	owner = NULL;
+		PSECURITY_DESCRIPTOR	fsd = NULL;
+		BOOL	ok;
+
+		ok = (ERROR_SUCCESS == GetSecurityInfo(h, SE_FILE_OBJECT,
+											   OWNER_SECURITY_INFORMATION,
+											   &owner, NULL, NULL, NULL,
+											   &fsd) &&
+			  NULL != owner && win_logfile_is_mine(owner));
+		if (fsd)
+			LocalFree(fsd);
+		if (ok)
+			ok = (GetSecurityDescriptorDacl(sd, &present, &dacl,
+											&defaulted) && present &&
+				  ERROR_SUCCESS ==
+				  SetSecurityInfo(h, SE_FILE_OBJECT,
+								  DACL_SECURITY_INFORMATION |
+								  PROTECTED_DACL_SECURITY_INFORMATION,
+								  NULL, NULL, dacl, NULL));
+		if (!ok)
+			goto close_handle;
+	}
+	if (fd = _open_osfhandle((intptr_t) h, _O_APPEND | _O_BINARY), fd < 0)
+		goto close_handle;
+	/* fd owns the handle from here on, and closing fd closes it */
+	if (fp = _fdopen(fd, "ab"), NULL == fp)
+		_close(fd);
+	goto cleanup;
+
+close_handle:
+	CloseHandle(h);
+cleanup:
+	LocalFree(sd);
+	return fp;
+}
+#endif /* WIN32 */
+
+#endif /* __WIN_LOGFILE_H__ */

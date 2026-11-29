@@ -20,6 +20,7 @@
 #include <ctype.h>
 #include <process.h>
 #include <time.h>
+#include "win_logfile.h"
 
 #include <string>
 #include <map>
@@ -256,17 +257,17 @@ mylog(const char *fmt,...)
 		if (!logfp)
 		{
 			generate_filename(MYLOGDIR, MYLOGFILE, filebuf);
-			logfp = fopen(filebuf, PG_BINARY_A);
+			logfp = win_logfile_fopen(filebuf);
 		}
 		if (!logfp)
 		{
 			generate_filename(DTCLOGDIR, MYLOGFILE, filebuf);
-			logfp = fopen(filebuf, PG_BINARY_A);
+			logfp = win_logfile_fopen(filebuf);
 #ifdef	WIN32
 			if (NULL == logfp)
 			{
 				if (0 == _mkdir(DTCLOGDIR))
-					logfp = fopen(filebuf, PG_BINARY_A);
+					logfp = win_logfile_fopen(filebuf);
 			}
 #endif /* WIN32 */
 		}

@@ -38,7 +38,7 @@ EXTRA_DIST = license.txt readme.txt readme_winbuild.txt \
 	psqlodbc.def psqlodbca.def editConfiguration.bat BuildAll.bat \
 	windows-defaults.mak buildInstallers.bat regress.bat \
 	pgenlist.def pgenlista.def connexp.h \
-	dlg_wingui.c loadlib.c loadlib.h inouealc.c win_setup.h \
+	dlg_wingui.c loadlib.c loadlib.h inouealc.c win_setup.h win_logfile.h \
         psqlsetup.c setup.c win_unicode.c psqlodbc.rc win64.mak \
         psqlodbc.reg psqlodbc.dsp psqlodbc.vcproj \
         psqlodbc.sln msdtc_enlist.cpp pgxalib.cpp xalibname.c \

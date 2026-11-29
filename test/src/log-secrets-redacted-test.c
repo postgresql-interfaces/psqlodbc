@@ -46,6 +46,12 @@ static const struct
 	 "pqopt={sslpassword='\\'Sx7aaaa Sx7bbbb'}", {"Sx7aaaa", "Sx7bbbb"}},
 	{"pqopt oauth_client_secret",
 	 "pqopt={oauth_client_secret=Sx8aaaa}", {"Sx8aaaa"}},
+	{"PWD with a space before it", " PWD=Sx12aaaa", {"Sx12aaaa"}},
+	{"Passwd", "Passwd=Sx13aaaa", {"Sx13aaaa"}},
+	{"sslpassword", "sslpassword=Sx14aaaa", {"Sx14aaaa"}},
+	{"a misspelled Pasword", "Pasword=Sx15aaaa", {"Sx15aaaa"}},
+	{"Server with blanks around it", " Server =Sx16aaaa", {"Sx16aaaa"}},
+	{"UniqueIndex, which the driver ignores", "UniqueIndex=Sx17aaaa", {"Sx17aaaa"}},
 };
 #define NCASES (sizeof(cases) / sizeof(cases[0]))
 
@@ -202,6 +208,14 @@ main(int argc, char **argv)
 		   strstr(logs, DRIVERCONNECTW_PASSWORD) ? "IN THE LOGS" : "not in the logs");
 	printf("SQLConnectW password: %s\n",
 		   strstr(logs, CONNECTW_PASSWORD) ? "IN THE LOGS" : "not in the logs");
+
+	/*
+	 * Every secret above is longer than the five x's that stand for one,
+	 * so a mask that keeps the length of what it hides leaves a longer run
+	 * of x's after the '='.
+	 */
+	printf("the length of a masked secret: %s\n",
+		   strstr(logs, "=xxxxxx") ? "IN THE LOGS" : "not in the logs");
 	free(logs);
 	return 0;
 #endif
