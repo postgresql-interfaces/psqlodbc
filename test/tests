@@ -99,6 +99,7 @@ TESTBINS = exe/connect-test \
 	exe/colinfo-refcnt-test \
 	exe/colinfo-shared-test \
 	exe/columns-rowversioning-test \
+	exe/columnkey-statements-test \
 	exe/columns-sizes-test \
 	exe/connection-dead-test \
 	exe/connstr-out-truncation-test \

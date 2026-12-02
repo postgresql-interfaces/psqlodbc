@@ -1343,6 +1343,13 @@ MYLOG(DETAIL_LOG_LEVEL, "key %s found at %p\n", keycolnam, fi + i);
 		else if (SQL_NO_DATA_FOUND != ret)
 			goto cleanup;
 		ret = SQL_SUCCESS;
+		/*
+		 * Each table gets a statement of its own, so free this one before
+		 * the next pass allocates another. cleanup frees only the one an
+		 * error leaves.
+		 */
+		PGAPI_FreeStmt(pstmt, SQL_DROP);
+		pstmt = NULL;
 	}
 MYLOG(DETAIL_LOG_LEVEL, "contains_key=%d\n", contains_key);
 	for (i = 0; i < nfields; i++)
