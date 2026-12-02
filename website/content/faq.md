@@ -41,7 +41,7 @@ The most recent version of this document can be viewed at <https://odbc.postgres
 
 [4.1](#q4-1)) Why do characters with umlauts or accents, or other non-ASCII characters show up in some applications as '?'\
 [4.2](#q4-2)) What data types does the driver support?\
-[4.3](#q4-3)) How do I use the row versioning -OR- why do I get a message about no operator for xid and int4?\
+[4.3](#q4-3)) How do I use row versioning?\
 [4.4](#q4-4)) Can I use large objects or OLE?\
 [4.5](#q4-5)) Why does the PostgreSQL backend complain about running out of memory when some I browse tables with primary keys?\
 [4.6](#q4-6)) How do I get my application to recognize primary keys?
@@ -174,25 +174,11 @@ In the case of int4\[\] and MS Access 97 it does an effective job. The array can
 
 MS Excel in combination w/ MS Query may provide a better solution. It passes every query through. I try to stay away from the more exotic types if I know I am going to expose them to the public.
 
-### 4.3) How do I use the row versioning -OR- why do I get a message about no operator for xid and int4? {#q4-3}
+### 4.3) How do I use row versioning? {#q4-3}
 
-Some of the operators are missing in some releases of PostgreSQL (anyone remember which?) so in order to use row versioning, you must overload the int4eq function for use with the xid type. Also, you need to create an operator to compare xid to int4. You must do this for each database you want to use this feature on. This will probably not be necessary in PostgreSQL 6.4 since it will be added. Here are the details:
+Turn on Row Versioning in the data source's options, or put `RowVersioning=1` in the connection string. The driver then reports PostgreSQL's `xmin` system column as each row's version. An application that checks for concurrent changes, such as Microsoft Access, compares that one column when it updates a row instead of every column, which also avoids the write conflicts that [question 6.4](#q6-4) describes. In Access, relink the tables after turning it on, so that Access sees the `xmin` column.
 
-        create function int4eq(xid,int4)
-            returns bool
-            as ''
-            language 'internal';
-
-        create operator = (
-            leftarg=xid,
-            rightarg=int4,
-            procedure=int4eq,
-            commutator='=',
-            negator='<>',
-            restrict=eqsel,
-            join=eqjoinsel
-        );
-        
+The database needs no setup. PostgreSQL compares an `xid` such as `xmin` with an integer using its built-in `=` operator.
 
 ### 4.4) Can I use large objects or OLE? {#q4-4}
 
