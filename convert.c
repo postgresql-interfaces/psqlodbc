@@ -5958,7 +5958,16 @@ MYLOG(0, "cvt_null_date_string=%d pgtype=%d send_buf=%p\n", conn->connInfo.cvt_n
 					qb->errornumber = STMT_EXEC_ERROR;
 					goto cleanup;
 			}
-			if (param_pgtype == PG_TYPE_BYTEA)
+			/*
+			 * SQL_BINARY and SQL_VARBINARY are bytea unless the target
+			 * is a large object. The server may describe them as
+			 * another type, such as text for "SELECT ?", and that type
+			 * must not make the bytes fail to convert.
+			 */
+			if (param_pgtype == PG_TYPE_BYTEA ||
+			    (SQL_LONGVARBINARY != param_sqltype &&
+			     param_pgtype != conn->lobj_type &&
+			     !(PG_TYPE_OID == param_pgtype && conn->lo_is_domain)))
 			{
 				if (0 != (qb->flags & FLGB_BINARY_AS_POSSIBLE))
 				{

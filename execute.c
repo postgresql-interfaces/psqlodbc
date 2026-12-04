@@ -370,6 +370,23 @@ int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly)
 								nCallParse = shouldParse;
 						}
 						break;
+					case SQL_BINARY:
+					case SQL_VARBINARY:
+						/*
+						 * These map to bytea whatever ByteaAsLongVarBinary
+						 * says, so only the server can tell that the
+						 * target is a large object. Only a statement the
+						 * driver prepares itself is described for this.
+						 * With server-side prepare, describing replaces
+						 * the one-shot execution, which sends the
+						 * parameter as $1::bytea, with a Parse of the
+						 * plain statement, and the server may then infer
+						 * another type, such as text for "SELECT ?".
+						 */
+						if (0 == pgtype && 0 != conn->lobj_type &&
+						    PREPARE_BY_THE_DRIVER == how_to_prepare)
+							nCallParse = shouldParse;
+						break;
 					case SQL_CHAR:
 						if (ci->cvt_null_date_string)
 							nCallParse = shouldParse;

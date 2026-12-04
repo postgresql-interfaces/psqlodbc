@@ -2,6 +2,12 @@
 
 Release notes for psqlODBC, converted from docs/release.html and docs/release-7.3.html.
 
+## Unreleased
+
+Fixes:
+
+- With `UseServerSidePrepare=0`, a binary parameter bound as `SQL_VARBINARY` or `SQL_BINARY` into an `lo` column is stored as a large object, both with data at execution and with a bound buffer. Before, the driver sent the bytes as `bytea` and the statement failed with `22P02` "invalid input syntax for type oid". The driver now asks the server for the type of such a parameter before it runs the statement, which adds a round trip to the server before the statement runs, as it does for a `SQL_LONGVARBINARY` parameter ([#262](https://github.com/postgresql-interfaces/psqlodbc/issues/262)).
+
 ## 18.00.0008
 
 This release fixes the following vulnerabilities. All releases before 18.00.0008 are affected.

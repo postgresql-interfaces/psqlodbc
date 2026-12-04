@@ -173,4 +173,5 @@ TESTBINS = exe/connect-test \
 	exe/deferred-params-test \
 	exe/diag-threads-test \
 	exe/diagnostic-w-test \
-	exe/desc-threads-test
+	exe/desc-threads-test \
+	exe/varbinary-lo-param-test
