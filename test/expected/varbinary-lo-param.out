@@ -3,6 +3,18 @@ INSERT INTO varbinlo (id, lo_col) VALUES (1, ?) (data at execution)
 INSERT INTO varbinlo (id, lo_col) VALUES (2, ?) (bound buffer)
 INSERT INTO varbinlo (id, ba) VALUES (3, ?) (data at execution)
 INSERT INTO varbinlo (id, ba) VALUES (4, ?) (bound buffer)
+INSERT INTO varbinlo (id, o) VALUES (5, ?) (data at execution)
+insert failed with SQLSTATE 22P02
+INSERT INTO varbinlo (id, o) VALUES (6, ?) (bound buffer)
+insert failed with SQLSTATE 22P02
+SELECT ? IS NULL
+Result set:
+0
+SELECT ? IS NULL
+Result set:
+0
+Result set:
+7
 Result set:
 1	300	1
 2	300	1

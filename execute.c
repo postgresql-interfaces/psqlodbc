@@ -383,7 +383,7 @@ int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly)
 						 * plain statement, and the server may then infer
 						 * another type, such as text for "SELECT ?".
 						 */
-						if (0 == pgtype && 0 != conn->lobj_type &&
+						if (0 == pgtype && conn->lobj_type > 0 &&
 						    PREPARE_BY_THE_DRIVER == how_to_prepare)
 							nCallParse = shouldParse;
 						break;
@@ -1244,7 +1244,36 @@ MYLOG(0, "prepare=%d prepared=%d  batch_size=%d start_row=" FORMAT_LEN "end_row=
 			{
 				case shouldParse:
 					if (retval = prepareParameters(stmt, FALSE), SQL_ERROR == retval)
-						goto cleanup;
+					{
+						/*
+						 * A statement the driver prepares itself is
+						 * described only to learn the parameter types.
+						 * When the server rejects the Parse, as it does
+						 * for "SELECT ? IS NULL", the statement must run
+						 * undescribed. Inside a transaction that is only
+						 * possible when the statement savepoint can undo
+						 * the failed Parse.
+						 */
+						if (PREPARE_BY_THE_DRIVER !=
+						    SC_get_prepare_method(stmt) ||
+						    NULL == stmt->parsed ||
+						    '\0' == stmt->parsed->sqlstate[0])
+							goto cleanup;
+						if (CC_is_in_trans(conn) &&
+						    !(CC_started_rbpoint(conn) &&
+						      conn->internal_svp &&
+						      CC_internal_rollback(conn,
+							PER_STATEMENT_ROLLBACK, FALSE)))
+							goto cleanup;
+						MYLOG(0, "running the statement undescribed\n");
+						QR_Destructor(stmt->parsed);
+						stmt->parsed = NULL;
+						SC_free_processed_statements(stmt);
+						SC_set_prepared(stmt, NOT_YET_PREPARED);
+						SC_clear_error(stmt);
+						retval = SQL_SUCCESS;
+						nCallParse = doNothing;
+					}
 					break;
 			}
 		}

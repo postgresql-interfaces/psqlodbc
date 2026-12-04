@@ -2,7 +2,9 @@
  * A binary parameter bound as SQL_VARBINARY whose target column is a large
  * object ("lo" domain over oid) must be stored as a large object, both with
  * data at execution and with a plain bound buffer, when the driver does not
- * use server-side prepare. A bytea target must keep working.
+ * use server-side prepare. A bytea target must keep working, an oid target
+ * must fail rather than store oid 0, and a statement whose parameter type
+ * the server cannot determine must still run.
  *
  * GitHub issue #262.
  */
@@ -19,10 +21,12 @@ static unsigned char payload[PAYLOAD_LEN];
 /*
  * Insert the payload with the given statement, binding the parameter as
  * SQL_C_BINARY / SQL_VARBINARY. With 'at_exec' the data is sent with
- * SQLParamData and SQLPutData in two chunks.
+ * SQLParamData and SQLPutData in two chunks. With 'may_fail' the SQLSTATE
+ * of a failure is printed instead of ending the test. The message is not
+ * printed because it holds the whole payload.
  */
 static void
-insert_varbinary(HSTMT hstmt, const char *sql, int at_exec)
+insert_varbinary(HSTMT hstmt, const char *sql, int at_exec, int may_fail)
 {
 	SQLRETURN	rc;
 	SQLLEN		cbParam;
@@ -64,8 +68,43 @@ insert_varbinary(HSTMT hstmt, const char *sql, int at_exec)
 		CHECK_STMT_RESULT(rc, "SQLPutData (2) failed", hstmt);
 		rc = SQLParamData(hstmt, &paramId);
 	}
-	CHECK_STMT_RESULT(rc, "insert failed", hstmt);
+	if (may_fail && !SQL_SUCCEEDED(rc))
+	{
+		SQLCHAR		sqlstate[6] = "";
+		SQLINTEGER	nativeerror;
+		SQLSMALLINT	textlen;
 
+		SQLGetDiagRec(SQL_HANDLE_STMT, hstmt, 1, sqlstate, &nativeerror,
+					  NULL, 0, &textlen);
+		printf("insert failed with SQLSTATE %s\n", sqlstate);
+	}
+	else
+		CHECK_STMT_RESULT(rc, "insert failed", hstmt);
+
+	rc = SQLFreeStmt(hstmt, SQL_CLOSE);
+	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+	rc = SQLFreeStmt(hstmt, SQL_RESET_PARAMS);
+	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+}
+
+/*
+ * Run "SELECT ? IS NULL" with a SQL_VARBINARY parameter. The server cannot
+ * determine the type of that parameter, so it cannot be described.
+ */
+static void
+select_is_null(HSTMT hstmt)
+{
+	SQLRETURN	rc;
+	SQLLEN		cbParam = 3;
+
+	printf("SELECT ? IS NULL\n");
+	rc = SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT,
+						  SQL_C_BINARY, SQL_VARBINARY, 3, 0,
+						  payload, 3, &cbParam);
+	CHECK_STMT_RESULT(rc, "SQLBindParameter failed", hstmt);
+	rc = SQLExecDirect(hstmt, (SQLCHAR *) "SELECT ? IS NULL", SQL_NTS);
+	CHECK_STMT_RESULT(rc, "SELECT ? IS NULL failed", hstmt);
+	print_result(hstmt);
 	rc = SQLFreeStmt(hstmt, SQL_CLOSE);
 	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
 	rc = SQLFreeStmt(hstmt, SQL_RESET_PARAMS);
@@ -105,18 +144,41 @@ main(int argc, char **argv)
 	}
 
 	rc = SQLExecDirect(hstmt, (SQLCHAR *)
-		"CREATE TEMPORARY TABLE varbinlo (id int4, lo_col lo, ba bytea)",
+		"CREATE TEMPORARY TABLE varbinlo "
+		"(id int4, lo_col lo, ba bytea, o oid)",
 		SQL_NTS);
 	CHECK_STMT_RESULT(rc, "CREATE TABLE failed", hstmt);
 
 	insert_varbinary(hstmt,
-		"INSERT INTO varbinlo (id, lo_col) VALUES (1, ?)", 1);
+		"INSERT INTO varbinlo (id, lo_col) VALUES (1, ?)", 1, 0);
 	insert_varbinary(hstmt,
-		"INSERT INTO varbinlo (id, lo_col) VALUES (2, ?)", 0);
+		"INSERT INTO varbinlo (id, lo_col) VALUES (2, ?)", 0, 0);
 	insert_varbinary(hstmt,
-		"INSERT INTO varbinlo (id, ba) VALUES (3, ?)", 1);
+		"INSERT INTO varbinlo (id, ba) VALUES (3, ?)", 1, 0);
 	insert_varbinary(hstmt,
-		"INSERT INTO varbinlo (id, ba) VALUES (4, ?)", 0);
+		"INSERT INTO varbinlo (id, ba) VALUES (4, ?)", 0, 0);
+	/* oid is not a large object target for SQL_VARBINARY. */
+	insert_varbinary(hstmt,
+		"INSERT INTO varbinlo (id, o) VALUES (5, ?)", 1, 1);
+	insert_varbinary(hstmt,
+		"INSERT INTO varbinlo (id, o) VALUES (6, ?)", 0, 1);
+
+	select_is_null(hstmt);
+
+	/* In a transaction, the failed describe must not abort it. */
+	rc = SQLSetConnectAttr(conn, SQL_ATTR_AUTOCOMMIT,
+						   (SQLPOINTER) SQL_AUTOCOMMIT_OFF, 0);
+	CHECK_CONN_RESULT(rc, "SQLSetConnectAttr failed", conn);
+	rc = SQLExecDirect(hstmt, (SQLCHAR *)
+		"INSERT INTO varbinlo (id) VALUES (7)", SQL_NTS);
+	CHECK_STMT_RESULT(rc, "INSERT failed", hstmt);
+	select_is_null(hstmt);
+	rc = SQLEndTran(SQL_HANDLE_DBC, conn, SQL_COMMIT);
+	CHECK_CONN_RESULT(rc, "SQLEndTran failed", conn);
+	rc = SQLSetConnectAttr(conn, SQL_ATTR_AUTOCOMMIT,
+						   (SQLPOINTER) SQL_AUTOCOMMIT_ON, 0);
+	CHECK_CONN_RESULT(rc, "SQLSetConnectAttr failed", conn);
+	show(hstmt, "SELECT id FROM varbinlo WHERE id >= 5 ORDER BY id");
 
 	/* The expected digest is of the same bytes, built on the server. */
 	show(hstmt,
@@ -125,7 +187,7 @@ main(int argc, char **argv)
 		"md5((SELECT string_agg(set_byte('\\x00'::bytea, 0, "
 		"(g * 7 + 3) % 256), ''::bytea ORDER BY g) "
 		"FROM generate_series(0, 299) g)) AS matches "
-		"FROM varbinlo ORDER BY id");
+		"FROM varbinlo WHERE id <= 4 ORDER BY id");
 
 	show(hstmt,
 		"SELECT lo_unlink(lo_col) FROM varbinlo WHERE lo_col IS NOT NULL");
