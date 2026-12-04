@@ -382,9 +382,16 @@ int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly)
 						 * parameter as $1::bytea, with a Parse of the
 						 * plain statement, and the server may then infer
 						 * another type, such as text for "SELECT ?".
+						 * The server can also reject the Parse, as it
+						 * does for "SELECT ? IS NULL". Inside a
+						 * transaction that error aborts it unless the
+						 * statement can be rolled back on its own, so
+						 * describe only outside a transaction or with
+						 * statement-level rollback.
 						 */
 						if (0 == pgtype && conn->lobj_type > 0 &&
-						    PREPARE_BY_THE_DRIVER == how_to_prepare)
+						    PREPARE_BY_THE_DRIVER == how_to_prepare &&
+						    (!CC_is_in_trans(conn) || CC_is_rb_stmt(conn)))
 							nCallParse = shouldParse;
 						break;
 					case SQL_CHAR:
