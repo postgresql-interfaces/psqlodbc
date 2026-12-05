@@ -456,12 +456,22 @@ jobs:
     runs-on: windows-11-arm
 
     steps:
+    # actions/cache stores a path on the workspace drive relative to the
+    # workspace, so an entry saved on one drive restores to the other drive
+    # when the runner image moves the workspace. Every cache key in this job
+    # names the drive, so a restore only matches an entry saved on the same
+    # drive.
+    - name: Record the workspace drive for cache keys
+      shell: bash
+      run: |
+        d=$(echo "${GITHUB_WORKSPACE:0:1}" | tr 'A-Z' 'a-z')
+        echo "WORKSPACE_DRIVE=$d" >> "$GITHUB_ENV"
     - name: Cache libpq arm64 build output
       uses: actions/cache@v4
       id: cachePostgres
       with:
         path: C:\postgresql_arm64
-        key: postgresql-arm64-${{env.POSTGRESQL_SOURCE_TAG}}_openssl-${{env.OPENSSL_VERSION}}_pkgconfiglite-${{env.PKGCONFIGLITE_VERSION}}_winflexbison-${{env.WINFLEXBISON_VERSION}}_workflow-${{env.WORKFLOW_VERSION_POSTGRESQL_ARM64}}
+        key: postgresql-arm64-${{env.POSTGRESQL_SOURCE_TAG}}_openssl-${{env.OPENSSL_VERSION}}_pkgconfiglite-${{env.PKGCONFIGLITE_VERSION}}_winflexbison-${{env.WINFLEXBISON_VERSION}}_workflow-${{env.WORKFLOW_VERSION_POSTGRESQL_ARM64}}_${{env.WORKSPACE_DRIVE}}workspace
 
     # -----------------------------------------------------------------
     # Source code
@@ -475,7 +485,7 @@ jobs:
         # Distinct from the x64 job's pg-source key: that cache contains an
         # x64-configured meson build/ dir with absolute D: paths, which breaks
         # a C:-based arm64 reconfigure.
-        key: pg-source-arm64-${{env.POSTGRESQL_SOURCE_TAG}}
+        key: pg-source-arm64-${{env.POSTGRESQL_SOURCE_TAG}}_${{env.WORKSPACE_DRIVE}}workspace
     - name: Get PostgreSQL source
       if: steps.cachePostgres.outputs.cache-hit != 'true' && steps.cachePgSource.outputs.cache-hit != 'true'
       uses: actions/checkout@v4
@@ -497,7 +507,7 @@ jobs:
       id: cacheWinFlexBison
       with:
         path: C:\OTHERBIN\winflexbison
-        key: winflexbison-cworkspace-${{env.WINFLEXBISON_VERSION}}
+        key: winflexbison-${{env.WORKSPACE_DRIVE}}workspace-${{env.WINFLEXBISON_VERSION}}
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
     - name: Download winflexbison
@@ -525,7 +535,7 @@ jobs:
       id: cachePkgConfigLite
       with:
         path: C:\OTHERBIN\pkgconfiglite
-        key: pkg-config-lite-cworkspace-${{env.PKGCONFIGLITE_VERSION}}-win32
+        key: pkg-config-lite-${{env.WORKSPACE_DRIVE}}workspace-${{env.PKGCONFIGLITE_VERSION}}-win32
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
     - name: Download pkgconfiglite
@@ -559,7 +569,7 @@ jobs:
       id: cacheWin64ARMOpenSSL
       with:
         path: C:\OTHERBIN\openssl_arm64
-        key: Win64ARMOpenSSL-${{env.OPENSSL_VERSION}}
+        key: Win64ARMOpenSSL-${{env.OPENSSL_VERSION}}_${{env.WORKSPACE_DRIVE}}workspace
     - name: Download Win64ARM OpenSSL
       if: steps.cachePostgres.outputs.cache-hit != 'true' && steps.cacheWin64ARMOpenSSL.outputs.cache-hit != 'true'
       uses: suisei-cn/actions-download-file@v1.6.0
@@ -644,11 +654,21 @@ jobs:
         variant: [standard]
 
     steps:
+    # actions/cache stores a path on the workspace drive relative to the
+    # workspace, so an entry saved on one drive restores to the other drive
+    # when the runner image moves the workspace. Every cache key in this job
+    # names the drive, so a restore only matches an entry saved on the same
+    # drive.
+    - name: Record the workspace drive for cache keys
+      shell: bash
+      run: |
+        d=$(echo "${GITHUB_WORKSPACE:0:1}" | tr 'A-Z' 'a-z')
+        echo "WORKSPACE_DRIVE=$d" >> "$GITHUB_ENV"
     - name: Restore libpq arm64 build from cache
       uses: actions/cache/restore@v4
       with:
         path: C:\postgresql_arm64
-        key: postgresql-arm64-${{env.POSTGRESQL_SOURCE_TAG}}_openssl-${{env.OPENSSL_VERSION}}_pkgconfiglite-${{env.PKGCONFIGLITE_VERSION}}_winflexbison-${{env.WINFLEXBISON_VERSION}}_workflow-${{env.WORKFLOW_VERSION_POSTGRESQL_ARM64}}
+        key: postgresql-arm64-${{env.POSTGRESQL_SOURCE_TAG}}_openssl-${{env.OPENSSL_VERSION}}_pkgconfiglite-${{env.PKGCONFIGLITE_VERSION}}_winflexbison-${{env.WINFLEXBISON_VERSION}}_workflow-${{env.WORKFLOW_VERSION_POSTGRESQL_ARM64}}_${{env.WORKSPACE_DRIVE}}workspace
         fail-on-cache-miss: true
 
     # -----------------------------------------------------------------
@@ -659,7 +679,7 @@ jobs:
       id: cacheDiffutilsArm
       with:
         path: C:\OTHERBIN\diffutils
-        key: diffutils-cworkspace-${{env.DIFFUTILS_VERSION}}
+        key: diffutils-${{env.WORKSPACE_DRIVE}}workspace-${{env.DIFFUTILS_VERSION}}
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
     - name: Download GNU diffutils
@@ -690,7 +710,7 @@ jobs:
       id: cacheInstallerArm
       with:
         path: C:\OTHERBIN\postgresql_install.exe
-        key: pg-installer-cworkspace-${{env.POSTGRESQL_PACKAGE_FILEID}}
+        key: pg-installer-${{env.WORKSPACE_DRIVE}}workspace-${{env.POSTGRESQL_PACKAGE_FILEID}}
     - name: Download PostgreSQL installer
       if: steps.cacheInstallerArm.outputs.cache-hit != 'true'
       uses: suisei-cn/actions-download-file@v1.6.0
