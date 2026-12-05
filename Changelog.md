@@ -2,6 +2,12 @@
 
 Release notes for psqlODBC, converted from docs/release.html and docs/release-7.3.html.
 
+## Unreleased
+
+Fixes:
+
+- With `UseServerSidePrepare=0`, a binary parameter bound as `SQL_VARBINARY` or `SQL_BINARY` into an `lo` column is stored as a large object, both with data at execution and with a bound buffer. Before, the driver sent the bytes as `bytea` and the statement failed with `22P02` "invalid input syntax for type oid". To find the target type, the driver asks the server to describe every statement that has a `SQL_BINARY` or `SQL_VARBINARY` parameter of unknown type, whatever its target column, when the database has an `lo` type. That adds two round trips to the server (Parse, then Describe) before the statement runs, as for a `SQL_LONGVARBINARY` parameter. When the server cannot describe the statement, for example `SELECT ? IS NULL`, the driver runs it with the parameter sent as `bytea`. A server that rejects a statement aborts the transaction it is in, so inside a transaction the driver describes only with statement-level rollback (`Protocol=7.4-2`, the default). With `Protocol=7.4-0` or `7.4-1`, a statement in a transaction is not described, and a `SQL_VARBINARY` parameter into an `lo` column still fails there. An `oid` target is not treated as a large object for these types: the statement still fails with `22P02` ([#262](https://github.com/postgresql-interfaces/psqlodbc/issues/262)).
+
 ## 18.00.0008
 
 This release fixes the following vulnerabilities. All releases before 18.00.0008 are affected.

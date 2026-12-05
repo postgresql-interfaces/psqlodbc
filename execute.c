@@ -370,6 +370,30 @@ int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly)
 								nCallParse = shouldParse;
 						}
 						break;
+					case SQL_BINARY:
+					case SQL_VARBINARY:
+						/*
+						 * These map to bytea whatever ByteaAsLongVarBinary
+						 * says, so only the server can tell that the
+						 * target is a large object. Only a statement the
+						 * driver prepares itself is described for this.
+						 * With server-side prepare, describing replaces
+						 * the one-shot execution, which sends the
+						 * parameter as $1::bytea, with a Parse of the
+						 * plain statement, and the server may then infer
+						 * another type, such as text for "SELECT ?".
+						 * The server can also reject the Parse, as it
+						 * does for "SELECT ? IS NULL". Inside a
+						 * transaction that error aborts it unless the
+						 * statement can be rolled back on its own, so
+						 * describe only outside a transaction or with
+						 * statement-level rollback.
+						 */
+						if (0 == pgtype && conn->lobj_type > 0 &&
+						    PREPARE_BY_THE_DRIVER == how_to_prepare &&
+						    (!CC_is_in_trans(conn) || CC_is_rb_stmt(conn)))
+							nCallParse = shouldParse;
+						break;
 					case SQL_CHAR:
 						if (ci->cvt_null_date_string)
 							nCallParse = shouldParse;
@@ -1227,7 +1251,36 @@ MYLOG(0, "prepare=%d prepared=%d  batch_size=%d start_row=" FORMAT_LEN "end_row=
 			{
 				case shouldParse:
 					if (retval = prepareParameters(stmt, FALSE), SQL_ERROR == retval)
-						goto cleanup;
+					{
+						/*
+						 * A statement the driver prepares itself is
+						 * described only to learn the parameter types.
+						 * When the server rejects the Parse, as it does
+						 * for "SELECT ? IS NULL", the statement must run
+						 * undescribed. Inside a transaction that is only
+						 * possible when the statement savepoint can undo
+						 * the failed Parse.
+						 */
+						if (PREPARE_BY_THE_DRIVER !=
+						    SC_get_prepare_method(stmt) ||
+						    NULL == stmt->parsed ||
+						    '\0' == stmt->parsed->sqlstate[0])
+							goto cleanup;
+						if (CC_is_in_trans(conn) &&
+						    !(CC_started_rbpoint(conn) &&
+						      conn->internal_svp &&
+						      CC_internal_rollback(conn,
+							PER_STATEMENT_ROLLBACK, FALSE)))
+							goto cleanup;
+						MYLOG(0, "running the statement undescribed\n");
+						QR_Destructor(stmt->parsed);
+						stmt->parsed = NULL;
+						SC_free_processed_statements(stmt);
+						SC_set_prepared(stmt, NOT_YET_PREPARED);
+						SC_clear_error(stmt);
+						retval = SQL_SUCCESS;
+						nCallParse = doNothing;
+					}
 					break;
 			}
 		}
