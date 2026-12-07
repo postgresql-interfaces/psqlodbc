@@ -4,7 +4,7 @@
  * data at execution and with a plain bound buffer, when the driver does not
  * use server-side prepare. A bytea target must keep working, an oid target
  * must fail rather than store oid 0, and a statement whose parameter type
- * the server cannot determine must still run.
+ * the server cannot determine must run.
  *
  * GitHub issue #262.
  */
@@ -194,6 +194,41 @@ lo_in_manual_transaction(void)
 	test_disconnect();
 }
 
+/*
+ * With autocommit off, the first statement opens the transaction. Without
+ * statement-level rollback, that BEGIN has no savepoint after it, so a
+ * rejected describe would abort the transaction. "SELECT ? IS NULL" must
+ * run there, and so must the statements after it in the same transaction.
+ * The connection sets Protocol itself, because the generated odbc.ini of
+ * a plain installcheck uses statement-level rollback.
+ */
+static void
+first_statement_in_transaction(const char *protocol)
+{
+	SQLRETURN	rc;
+	HSTMT		hstmt = SQL_NULL_HSTMT;
+	char		params[64];
+
+	printf("first statement in a transaction, Protocol=%s\n", protocol);
+	snprintf(params, sizeof(params),
+			 "UseServerSidePrepare=0;Protocol=%s", protocol);
+	test_connect_ext(params);
+
+	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt);
+	CHECK_STMT_RESULT(rc, "SQLAllocHandle failed", hstmt);
+
+	rc = SQLSetConnectAttr(conn, SQL_ATTR_AUTOCOMMIT,
+					   (SQLPOINTER) SQL_AUTOCOMMIT_OFF, 0);
+	CHECK_CONN_RESULT(rc, "SQLSetConnectAttr failed", conn);
+	select_is_null(hstmt);
+	select_is_null(hstmt);
+	show(hstmt, "SELECT 1");
+	rc = SQLEndTran(SQL_HANDLE_DBC, conn, SQL_COMMIT);
+	CHECK_CONN_RESULT(rc, "SQLEndTran failed", conn);
+
+	test_disconnect();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -236,10 +271,17 @@ main(int argc, char **argv)
 
 	select_is_null(hstmt);
 
-	/* In a transaction, the failed describe must not abort it. */
+	/*
+	 * This is the first statement after autocommit was turned off, so the
+	 * describe itself may start the transaction. A rejected Parse must not
+	 * leave that transaction aborted. The INSERT and the second call below
+	 * then run with a transaction already in progress.
+	 */
 	rc = SQLSetConnectAttr(conn, SQL_ATTR_AUTOCOMMIT,
 						   (SQLPOINTER) SQL_AUTOCOMMIT_OFF, 0);
 	CHECK_CONN_RESULT(rc, "SQLSetConnectAttr failed", conn);
+	select_is_null(hstmt);
+
 	rc = SQLExecDirect(hstmt, (SQLCHAR *)
 		"INSERT INTO varbinlo (id) VALUES (7)", SQL_NTS);
 	CHECK_STMT_RESULT(rc, "INSERT failed", hstmt);
@@ -266,6 +308,8 @@ main(int argc, char **argv)
 	test_disconnect();
 
 	lo_in_manual_transaction();
+	first_statement_in_transaction("7.4-1");
+	first_statement_in_transaction("7.4-0");
 
 	return 0;
 }

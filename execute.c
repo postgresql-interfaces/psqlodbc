@@ -385,13 +385,18 @@ int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly)
 						 * The server can also reject the Parse, as it
 						 * does for "SELECT ? IS NULL". Inside a
 						 * transaction that error aborts it unless the
-						 * statement can be rolled back on its own, so
-						 * describe only outside a transaction or with
-						 * statement-level rollback.
+						 * statement can be rolled back on its own. With
+						 * autocommit off, the describe opens the
+						 * transaction itself when none is open. So
+						 * without statement-level rollback, describe
+						 * only when no transaction is open and the
+						 * describe does not open one.
 						 */
 						if (0 == pgtype && conn->lobj_type > 0 &&
 						    PREPARE_BY_THE_DRIVER == how_to_prepare &&
-						    (!CC_is_in_trans(conn) || SC_is_rb_stmt(stmt)))
+						    (SC_is_rb_stmt(stmt) ||
+						     (!CC_is_in_trans(conn) &&
+						      !CC_loves_visible_trans(conn))))
 							nCallParse = shouldParse;
 						break;
 					case SQL_CHAR:

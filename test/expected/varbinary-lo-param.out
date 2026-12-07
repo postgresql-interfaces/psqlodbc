@@ -13,6 +13,9 @@ Result set:
 SELECT ? IS NULL
 Result set:
 0
+SELECT ? IS NULL
+Result set:
+0
 Result set:
 7
 Result set:
@@ -44,5 +47,27 @@ Result set:
 1
 1
 1
+1
+disconnecting
+first statement in a transaction, Protocol=7.4-1
+connected
+SELECT ? IS NULL
+Result set:
+0
+SELECT ? IS NULL
+Result set:
+0
+Result set:
+1
+disconnecting
+first statement in a transaction, Protocol=7.4-0
+connected
+SELECT ? IS NULL
+Result set:
+0
+SELECT ? IS NULL
+Result set:
+0
+Result set:
 1
 disconnecting
