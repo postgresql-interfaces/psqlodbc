@@ -36,17 +36,27 @@ INSERT INTO varbinlo (id, lo_col) VALUES (9, ?) (same binding)
 INSERT INTO varbinlo (id, ba) VALUES (10, ?) (same binding)
 INSERT INTO varbinlo (id, ba) VALUES (11, ?) (same binding)
 INSERT INTO varbinlo (id, lo_col) VALUES (12, ?) (same binding)
+INSERT INTO varbinlo (id, lo_col) VALUES (13, ?) (data at execution, SQL_BINARY)
+INSERT INTO varbinlo (id, lo_col) VALUES (14, ?) (bound buffer, SQL_BINARY)
+INSERT INTO varbinlo (id, ba) VALUES (15, ?) (bound buffer, SQL_BINARY)
+SELECT ? IS NULL (SQL_BINARY)
+ok
 Result set:
 9	1	0	300
 10	0	1	300
 11	0	1	300
 12	1	0	300
+13	1	0	300
+14	1	0	300
+15	0	1	300
 Result set:
 1	300	1
 2	300	1
 3	300	1
 4	300	1
 Result set:
+1
+1
 1
 1
 1

@@ -1,10 +1,10 @@
 /*
- * A binary parameter bound as SQL_VARBINARY whose target column is a large
- * object ("lo" domain over oid) must be stored as a large object, both with
- * data at execution and with a plain bound buffer, when the driver does not
- * use server-side prepare. A bytea target must keep working, an oid target
- * must fail rather than store oid 0, and a statement whose parameter type
- * the server cannot determine must run.
+ * A binary parameter bound as SQL_VARBINARY or SQL_BINARY whose target
+ * column is a large object ("lo" domain over oid) must be stored as a large
+ * object, both with data at execution and with a plain bound buffer, when
+ * the driver does not use server-side prepare. A bytea target must keep
+ * working, an oid target must fail rather than store oid 0, and a statement
+ * whose parameter type the server cannot determine must run.
  *
  * GitHub issue #262.
  */
@@ -20,26 +20,30 @@ static unsigned char payload[PAYLOAD_LEN];
 
 /*
  * Insert the payload with the given statement, binding the parameter as
- * SQL_C_BINARY / SQL_VARBINARY. With 'at_exec' the data is sent with
- * SQLParamData and SQLPutData in two chunks. With 'may_fail' the SQLSTATE
- * of a failure is printed instead of ending the test. The message is not
- * printed because it holds the whole payload.
+ * SQL_C_BINARY and the SQL type 'sqltype', SQL_VARBINARY or SQL_BINARY.
+ * With 'at_exec' the data is sent with SQLParamData and SQLPutData in two
+ * chunks. With 'may_fail' the SQLSTATE of a failure is printed instead of
+ * ending the test. The message is not printed because it holds the whole
+ * payload.
  */
 static void
-insert_varbinary(HSTMT hstmt, const char *sql, int at_exec, int may_fail)
+insert_binary(HSTMT hstmt, const char *sql, SQLSMALLINT sqltype,
+			  int at_exec, int may_fail)
 {
 	SQLRETURN	rc;
 	SQLLEN		cbParam;
 	SQLPOINTER	paramId = NULL;
 
-	printf("%s (%s)\n", sql, at_exec ? "data at execution" : "bound buffer");
+	printf("%s (%s%s)\n", sql,
+		   at_exec ? "data at execution" : "bound buffer",
+		   SQL_BINARY == sqltype ? ", SQL_BINARY" : "");
 
 	rc = SQLPrepare(hstmt, (SQLCHAR *) sql, SQL_NTS);
 	CHECK_STMT_RESULT(rc, "SQLPrepare failed", hstmt);
 
 	cbParam = at_exec ? SQL_LEN_DATA_AT_EXEC(PAYLOAD_LEN) : PAYLOAD_LEN;
 	rc = SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT,
-						  SQL_C_BINARY, SQL_VARBINARY,
+						  SQL_C_BINARY, sqltype,
 						  PAYLOAD_LEN, 0,
 						  at_exec ? (SQLPOINTER) 1 : (SQLPOINTER) payload,
 						  at_exec ? 0 : PAYLOAD_LEN,
@@ -85,6 +89,12 @@ insert_varbinary(HSTMT hstmt, const char *sql, int at_exec, int may_fail)
 	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
 	rc = SQLFreeStmt(hstmt, SQL_RESET_PARAMS);
 	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+}
+
+static void
+insert_varbinary(HSTMT hstmt, const char *sql, int at_exec, int may_fail)
+{
+	insert_binary(hstmt, sql, SQL_VARBINARY, at_exec, may_fail);
 }
 
 /*
@@ -399,6 +409,18 @@ main(int argc, char **argv)
 	show(hstmt, "SELECT id FROM varbinlo WHERE id >= 5 ORDER BY id");
 
 	same_binding(hstmt);
+
+	/* SQL_BINARY maps to bytea as SQL_VARBINARY does. */
+	insert_binary(hstmt,
+		"INSERT INTO varbinlo (id, lo_col) VALUES (13, ?)",
+		SQL_BINARY, 1, 0);
+	insert_binary(hstmt,
+		"INSERT INTO varbinlo (id, lo_col) VALUES (14, ?)",
+		SQL_BINARY, 0, 0);
+	insert_binary(hstmt,
+		"INSERT INTO varbinlo (id, ba) VALUES (15, ?)",
+		SQL_BINARY, 0, 0);
+	exec_binary(hstmt, "SELECT ? IS NULL", SQL_BINARY);
 	show(hstmt,
 		"SELECT id, lo_col IS NOT NULL AS is_lo, ba IS NOT NULL AS is_bytea, "
 		"octet_length(coalesce(lo_get(lo_col), ba)) AS len "
