@@ -123,6 +123,77 @@ show(HSTMT hstmt, const char *sql)
 	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
 }
 
+/*
+ * A SQL_VARBINARY parameter for an lo column must be described when the
+ * statement is in a transaction that has statement-level rollback. Use a
+ * separate connection with Protocol=7.4-2, because 7.4-0 and 7.4-1 cannot
+ * describe a statement in a transaction.
+ *
+ * With autocommit off, the first insert starts the transaction. The next
+ * two run inside it, once with a bound buffer and once with data at
+ * execution. The application then starts a transaction itself with SQL
+ * "BEGIN" in autocommit mode, and inserts both ways inside it.
+ */
+static void
+lo_in_manual_transaction(void)
+{
+	SQLRETURN	rc;
+	HSTMT		hstmt = SQL_NULL_HSTMT;
+
+	printf("lo inserts in a manual transaction\n");
+	test_connect_ext("UseServerSidePrepare=0;Protocol=7.4-2");
+
+	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt);
+	CHECK_STMT_RESULT(rc, "SQLAllocHandle failed", hstmt);
+
+	rc = SQLExecDirect(hstmt, (SQLCHAR *)
+		"CREATE TEMPORARY TABLE varbinlo_trans "
+		"(id int4, lo_col lo)",
+		SQL_NTS);
+	CHECK_STMT_RESULT(rc, "CREATE TABLE failed", hstmt);
+
+	rc = SQLSetConnectAttr(conn, SQL_ATTR_AUTOCOMMIT,
+					   (SQLPOINTER) SQL_AUTOCOMMIT_OFF, 0);
+	CHECK_CONN_RESULT(rc, "SQLSetConnectAttr failed", conn);
+
+	insert_varbinary(hstmt,
+		"INSERT INTO varbinlo_trans (id, lo_col) VALUES (1, ?)", 0, 0);
+	insert_varbinary(hstmt,
+		"INSERT INTO varbinlo_trans (id, lo_col) VALUES (2, ?)", 0, 0);
+	insert_varbinary(hstmt,
+		"INSERT INTO varbinlo_trans (id, lo_col) VALUES (3, ?)", 1, 0);
+
+	rc = SQLEndTran(SQL_HANDLE_DBC, conn, SQL_COMMIT);
+	CHECK_CONN_RESULT(rc, "SQLEndTran failed", conn);
+	rc = SQLSetConnectAttr(conn, SQL_ATTR_AUTOCOMMIT,
+					   (SQLPOINTER) SQL_AUTOCOMMIT_ON, 0);
+	CHECK_CONN_RESULT(rc, "SQLSetConnectAttr failed", conn);
+
+	printf("BEGIN\n");
+	rc = SQLExecDirect(hstmt, (SQLCHAR *) "BEGIN", SQL_NTS);
+	CHECK_STMT_RESULT(rc, "BEGIN failed", hstmt);
+	rc = SQLFreeStmt(hstmt, SQL_CLOSE);
+	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+	insert_varbinary(hstmt,
+		"INSERT INTO varbinlo_trans (id, lo_col) VALUES (4, ?)", 0, 0);
+	insert_varbinary(hstmt,
+		"INSERT INTO varbinlo_trans (id, lo_col) VALUES (5, ?)", 1, 0);
+	printf("COMMIT\n");
+	rc = SQLExecDirect(hstmt, (SQLCHAR *) "COMMIT", SQL_NTS);
+	CHECK_STMT_RESULT(rc, "COMMIT failed", hstmt);
+	rc = SQLFreeStmt(hstmt, SQL_CLOSE);
+	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+
+	show(hstmt,
+		 "SELECT id, octet_length(lo_get(lo_col)) "
+		 "FROM varbinlo_trans ORDER BY id");
+	show(hstmt,
+		 "SELECT lo_unlink(lo_col) FROM varbinlo_trans "
+		 "WHERE lo_col IS NOT NULL");
+
+	test_disconnect();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -193,6 +264,8 @@ main(int argc, char **argv)
 		"SELECT lo_unlink(lo_col) FROM varbinlo WHERE lo_col IS NOT NULL");
 
 	test_disconnect();
+
+	lo_in_manual_transaction();
 
 	return 0;
 }

@@ -24,3 +24,25 @@ Result set:
 1
 1
 disconnecting
+lo inserts in a manual transaction
+connected
+INSERT INTO varbinlo_trans (id, lo_col) VALUES (1, ?) (bound buffer)
+INSERT INTO varbinlo_trans (id, lo_col) VALUES (2, ?) (bound buffer)
+INSERT INTO varbinlo_trans (id, lo_col) VALUES (3, ?) (data at execution)
+BEGIN
+INSERT INTO varbinlo_trans (id, lo_col) VALUES (4, ?) (bound buffer)
+INSERT INTO varbinlo_trans (id, lo_col) VALUES (5, ?) (data at execution)
+COMMIT
+Result set:
+1	300
+2	300
+3	300
+4	300
+5	300
+Result set:
+1
+1
+1
+1
+1
+disconnecting

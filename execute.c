@@ -391,7 +391,7 @@ int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly)
 						 */
 						if (0 == pgtype && conn->lobj_type > 0 &&
 						    PREPARE_BY_THE_DRIVER == how_to_prepare &&
-						    (!CC_is_in_trans(conn) || CC_is_rb_stmt(conn)))
+						    (!CC_is_in_trans(conn) || SC_is_rb_stmt(stmt)))
 							nCallParse = shouldParse;
 						break;
 					case SQL_CHAR:
