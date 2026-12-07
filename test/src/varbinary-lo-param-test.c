@@ -111,6 +111,42 @@ select_is_null(HSTMT hstmt)
 	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
 }
 
+/*
+ * Run a statement with one 3-byte parameter bound as the given SQL type.
+ * Print "ok" when it succeeds, or the SQLSTATE of the failure.
+ */
+static void
+exec_binary(HSTMT hstmt, const char *sql, SQLSMALLINT sqltype)
+{
+	SQLRETURN	rc;
+	SQLLEN		cbParam = 3;
+
+	printf("%s (%s)\n", sql,
+		   SQL_LONGVARBINARY == sqltype ? "SQL_LONGVARBINARY" :
+		   SQL_BINARY == sqltype ? "SQL_BINARY" : "SQL_VARBINARY");
+	rc = SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT,
+						  SQL_C_BINARY, sqltype, 3, 0,
+						  payload, 3, &cbParam);
+	CHECK_STMT_RESULT(rc, "SQLBindParameter failed", hstmt);
+	rc = SQLExecDirect(hstmt, (SQLCHAR *) sql, SQL_NTS);
+	if (SQL_SUCCEEDED(rc))
+		printf("ok\n");
+	else
+	{
+		SQLCHAR		sqlstate[6] = "";
+		SQLINTEGER	nativeerror;
+		SQLSMALLINT	textlen;
+
+		SQLGetDiagRec(SQL_HANDLE_STMT, hstmt, 1, sqlstate, &nativeerror,
+					  NULL, 0, &textlen);
+		printf("failed with SQLSTATE %s\n", sqlstate);
+	}
+	rc = SQLFreeStmt(hstmt, SQL_CLOSE);
+	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+	rc = SQLFreeStmt(hstmt, SQL_RESET_PARAMS);
+	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+}
+
 static void
 show(HSTMT hstmt, const char *sql)
 {
@@ -270,6 +306,31 @@ main(int argc, char **argv)
 		"INSERT INTO varbinlo (id, o) VALUES (6, ?)", 0, 1);
 
 	select_is_null(hstmt);
+
+	/*
+	 * Only the SQL_BINARY and SQL_VARBINARY describe of a single command
+	 * runs the statement after the server rejects it with 42P18. With
+	 * SQL_LONGVARBINARY the statement fails, alone and in a query with
+	 * more than one command, and the sequence shows that no command of
+	 * that query ran. A query with more than one command is not described
+	 * for SQL_VARBINARY: the parameter is sent as bytea, so the query
+	 * runs once, and an insert into an lo column fails with 22P02 before
+	 * the nextval() after it runs.
+	 */
+	rc = SQLExecDirect(hstmt, (SQLCHAR *)
+		"CREATE TEMPORARY SEQUENCE varbinlo_seq", SQL_NTS);
+	CHECK_STMT_RESULT(rc, "CREATE SEQUENCE failed", hstmt);
+	exec_binary(hstmt, "SELECT ? IS NULL", SQL_LONGVARBINARY);
+	exec_binary(hstmt, "SELECT ? IS NULL; SELECT nextval('varbinlo_seq')",
+				SQL_LONGVARBINARY);
+	show(hstmt, "SELECT last_value, is_called FROM varbinlo_seq");
+	exec_binary(hstmt, "SELECT ? IS NULL; SELECT nextval('varbinlo_seq')",
+				SQL_VARBINARY);
+	show(hstmt, "SELECT last_value, is_called FROM varbinlo_seq");
+	insert_varbinary(hstmt,
+		"INSERT INTO varbinlo (id, lo_col) VALUES (8, ?); "
+		"SELECT nextval('varbinlo_seq')", 0, 1);
+	show(hstmt, "SELECT last_value, is_called FROM varbinlo_seq");
 
 	/*
 	 * This is the first statement after autocommit was turned off, so the

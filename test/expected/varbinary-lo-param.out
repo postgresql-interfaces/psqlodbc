@@ -10,6 +10,20 @@ insert failed with SQLSTATE 22P02
 SELECT ? IS NULL
 Result set:
 0
+SELECT ? IS NULL (SQL_LONGVARBINARY)
+failed with SQLSTATE 42P18
+SELECT ? IS NULL; SELECT nextval('varbinlo_seq') (SQL_LONGVARBINARY)
+failed with SQLSTATE 42P18
+Result set:
+1	0
+SELECT ? IS NULL; SELECT nextval('varbinlo_seq') (SQL_VARBINARY)
+ok
+Result set:
+1	1
+INSERT INTO varbinlo (id, lo_col) VALUES (8, ?); SELECT nextval('varbinlo_seq') (bound buffer)
+insert failed with SQLSTATE 22P02
+Result set:
+1	1
 SELECT ? IS NULL
 Result set:
 0
