@@ -147,6 +147,50 @@ exec_binary(HSTMT hstmt, const char *sql, SQLSMALLINT sqltype)
 	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
 }
 
+/*
+ * Run statements one after another on one handle without SQL_RESET_PARAMS
+ * between them, so the parameter binding stays the same. The type the
+ * server described for one statement must not decide how the next one
+ * sends the parameter.
+ */
+static void
+same_binding(HSTMT hstmt)
+{
+	static const char *const sqls[] = {
+		"INSERT INTO varbinlo (id, lo_col) VALUES (9, ?)",
+		"INSERT INTO varbinlo (id, ba) VALUES (10, ?)",
+		"INSERT INTO varbinlo (id, ba) VALUES (11, ?)",
+		"INSERT INTO varbinlo (id, lo_col) VALUES (12, ?)",
+	};
+	SQLRETURN	rc;
+	SQLLEN		cbParam = PAYLOAD_LEN;
+	int			i;
+
+	rc = SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT,
+						  SQL_C_BINARY, SQL_VARBINARY,
+						  PAYLOAD_LEN, 0, payload, PAYLOAD_LEN,
+						  &cbParam);
+	CHECK_STMT_RESULT(rc, "SQLBindParameter failed", hstmt);
+	for (i = 0; i < 4; i++)
+	{
+		/* The first two run directly, the other two are prepared. */
+		printf("%s (same binding)\n", sqls[i]);
+		if (i < 2)
+			rc = SQLExecDirect(hstmt, (SQLCHAR *) sqls[i], SQL_NTS);
+		else
+		{
+			rc = SQLPrepare(hstmt, (SQLCHAR *) sqls[i], SQL_NTS);
+			CHECK_STMT_RESULT(rc, "SQLPrepare failed", hstmt);
+			rc = SQLExecute(hstmt);
+		}
+		CHECK_STMT_RESULT(rc, "insert failed", hstmt);
+		rc = SQLFreeStmt(hstmt, SQL_CLOSE);
+		CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+	}
+	rc = SQLFreeStmt(hstmt, SQL_RESET_PARAMS);
+	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+}
+
 static void
 show(HSTMT hstmt, const char *sql)
 {
@@ -353,6 +397,12 @@ main(int argc, char **argv)
 						   (SQLPOINTER) SQL_AUTOCOMMIT_ON, 0);
 	CHECK_CONN_RESULT(rc, "SQLSetConnectAttr failed", conn);
 	show(hstmt, "SELECT id FROM varbinlo WHERE id >= 5 ORDER BY id");
+
+	same_binding(hstmt);
+	show(hstmt,
+		"SELECT id, lo_col IS NOT NULL AS is_lo, ba IS NOT NULL AS is_bytea, "
+		"octet_length(coalesce(lo_get(lo_col), ba)) AS len "
+		"FROM varbinlo WHERE id >= 9 ORDER BY id");
 
 	/* The expected digest is of the same bytes, built on the server. */
 	show(hstmt,

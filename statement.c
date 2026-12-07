@@ -1016,6 +1016,25 @@ SC_initialize_stmts(StatementClass *self, BOOL initializeOriginal)
 		}
 		SC_clear_described_ctype(self);
 
+		/*
+		 * The parameter types the server described belong to the
+		 * statement freed here. Kept, they would skip the describe of
+		 * the next statement on this handle, and its parameters would
+		 * be converted for the old targets: a large object sent to a
+		 * bytea column, or bytea to an lo column. A statement the
+		 * driver allocates for its own query sets the types it needs
+		 * before it executes, so only an application's statement is
+		 * reset here.
+		 */
+		if (self->external)
+		{
+			IPDFields	*ipdopts = SC_get_IPDF(self);
+			int		i;
+
+			for (i = 0; i < ipdopts->allocated; i++)
+				PIC_set_pgtype(ipdopts->parameters[i], 0);
+		}
+
 		SC_free_processed_statements(self);
 
 		/*
