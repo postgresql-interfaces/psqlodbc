@@ -5962,14 +5962,18 @@ MYLOG(0, "cvt_null_date_string=%d pgtype=%d send_buf=%p\n", conn->connInfo.cvt_n
 			 * SQL_BINARY and SQL_VARBINARY are bytea unless the target
 			 * is the large object type. The server may describe them as
 			 * another type, such as text for "SELECT ?", and that type
-			 * must not make the bytes fail to convert. An oid target is
-			 * not a large object for these types: PGAPI_PutData()
-			 * creates one only for conn->lobj_type, so a data at
-			 * execution value for oid would be sent as lobj_oid 0.
+			 * must not make the bytes fail to convert. A bound buffer
+			 * for an oid target becomes a large object when lo is a
+			 * domain, as for SQL_LONGVARBINARY. A data at execution
+			 * value for oid is sent as bytea: PGAPI_PutData() creates a
+			 * large object only for conn->lobj_type, so the value would
+			 * be sent as lobj_oid 0.
 			 */
 			if (param_pgtype == PG_TYPE_BYTEA ||
 			    (SQL_LONGVARBINARY != param_sqltype &&
-			     param_pgtype != conn->lobj_type))
+			     param_pgtype != conn->lobj_type &&
+			     !(PG_TYPE_OID == param_pgtype && conn->lo_is_domain &&
+			       !apara->data_at_exec)))
 			{
 				if (0 != (qb->flags & FLGB_BINARY_AS_POSSIBLE))
 				{

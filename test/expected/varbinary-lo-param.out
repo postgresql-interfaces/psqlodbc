@@ -6,7 +6,23 @@ INSERT INTO varbinlo (id, ba) VALUES (4, ?) (bound buffer)
 INSERT INTO varbinlo (id, o) VALUES (5, ?) (data at execution)
 insert failed with SQLSTATE 22P02
 INSERT INTO varbinlo (id, o) VALUES (6, ?) (bound buffer)
+SELECT ? IS NULL
+Result set:
+0
+SELECT ? IS NULL (SQL_LONGVARBINARY)
+failed with SQLSTATE 42P18
+SELECT ? IS NULL; SELECT nextval('varbinlo_seq') (SQL_LONGVARBINARY)
+failed with SQLSTATE 42P18
+Result set:
+1	0
+SELECT ? IS NULL; SELECT nextval('varbinlo_seq') (SQL_VARBINARY)
+ok
+Result set:
+1	1
+INSERT INTO varbinlo (id, lo_col) VALUES (8, ?); SELECT nextval('varbinlo_seq') (bound buffer)
 insert failed with SQLSTATE 22P02
+Result set:
+1	1
 SELECT ? IS NULL
 Result set:
 0
@@ -14,7 +30,25 @@ SELECT ? IS NULL
 Result set:
 0
 Result set:
+6
 7
+INSERT INTO varbinlo (id, lo_col) VALUES (9, ?) (same binding)
+INSERT INTO varbinlo (id, ba) VALUES (10, ?) (same binding)
+INSERT INTO varbinlo (id, ba) VALUES (11, ?) (same binding)
+INSERT INTO varbinlo (id, lo_col) VALUES (12, ?) (same binding)
+INSERT INTO varbinlo (id, lo_col) VALUES (13, ?) (data at execution, SQL_BINARY)
+INSERT INTO varbinlo (id, lo_col) VALUES (14, ?) (bound buffer, SQL_BINARY)
+INSERT INTO varbinlo (id, ba) VALUES (15, ?) (bound buffer, SQL_BINARY)
+SELECT ? IS NULL (SQL_BINARY)
+ok
+Result set:
+9	1	0	300
+10	0	1	300
+11	0	1	300
+12	1	0	300
+13	1	0	300
+14	1	0	300
+15	0	1	300
 Result set:
 1	300	1
 2	300	1
@@ -22,5 +56,60 @@ Result set:
 4	300	1
 Result set:
 1
+1
+1
+1
+1
+1
+disconnecting
+lo inserts in a manual transaction
+connected
+INSERT INTO varbinlo_trans (id, lo_col) VALUES (1, ?) (bound buffer)
+INSERT INTO varbinlo_trans (id, lo_col) VALUES (2, ?) (bound buffer)
+INSERT INTO varbinlo_trans (id, lo_col) VALUES (3, ?) (data at execution)
+BEGIN
+INSERT INTO varbinlo_trans (id, lo_col) VALUES (4, ?) (bound buffer)
+INSERT INTO varbinlo_trans (id, lo_col) VALUES (5, ?) (data at execution)
+COMMIT
+Result set:
+1	300
+2	300
+3	300
+4	300
+5	300
+Result set:
+1
+1
+1
+1
+1
+disconnecting
+first statement in a transaction, Protocol=7.4-1
+connected
+SELECT ? IS NULL
+Result set:
+0
+SELECT ? IS NULL
+Result set:
+0
+Result set:
+1
+disconnecting
+first statement in a transaction, Protocol=7.4-0
+connected
+SELECT ? IS NULL
+Result set:
+0
+SELECT ? IS NULL
+Result set:
+0
+Result set:
+1
+disconnecting
+oid column with server-side prepare
+connected
+Result set:
+300
+Result set:
 1
 disconnecting

@@ -304,15 +304,24 @@ enum {
 #define	ONESHOT_CALL_PARSE		allowParse
 #define	NOPARAM_ONESHOT_CALL_PARSE	doNothing
 
+/*
+ * With checkOnly, *loDescribeOnly (if not NULL) is set to TRUE when the
+ * only reason to return shouldParse is a SQL_BINARY or SQL_VARBINARY
+ * parameter whose target may be a large object. Otherwise it is FALSE.
+ */
 static
-int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly)
+int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly,
+						   BOOL *loDescribeOnly)
 {
 	SQLSMALLINT	num_params = stmt->num_params;
 	ConnectionClass	*conn = SC_get_conn(stmt);
 	ConnInfo *ci = &(conn->connInfo);
 	int		nCallParse = doNothing, how_to_prepare = 0;
 	BOOL		bNeedsTrans = FALSE;
+	BOOL		loDescribe = FALSE;
 
+	if (loDescribeOnly)
+		*loDescribeOnly = FALSE;
 	if (num_params < 0)
 		PGAPI_NumParams(stmt, &num_params);
 	how_to_prepare = decideHowToPrepare(stmt, checkOnly);
@@ -385,14 +394,26 @@ int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly)
 						 * The server can also reject the Parse, as it
 						 * does for "SELECT ? IS NULL". Inside a
 						 * transaction that error aborts it unless the
-						 * statement can be rolled back on its own, so
-						 * describe only outside a transaction or with
-						 * statement-level rollback.
+						 * statement can be rolled back on its own. With
+						 * autocommit off, the describe opens the
+						 * transaction itself when none is open. So
+						 * without statement-level rollback, describe
+						 * only when no transaction is open and the
+						 * describe does not open one.
+						 *
+						 * A multi-command query is not described for
+						 * this. After a rejected Parse, PGAPI_Execute()
+						 * runs the statement undescribed, and for a
+						 * multi-command query that would run its other
+						 * commands although the describe failed.
 						 */
 						if (0 == pgtype && conn->lobj_type > 0 &&
 						    PREPARE_BY_THE_DRIVER == how_to_prepare &&
-						    (!CC_is_in_trans(conn) || CC_is_rb_stmt(conn)))
-							nCallParse = shouldParse;
+						    0 == stmt->multi_statement &&
+						    (SC_is_rb_stmt(stmt) ||
+						     (!CC_is_in_trans(conn) &&
+						      !CC_loves_visible_trans(conn))))
+							loDescribe = TRUE;
 						break;
 					case SQL_CHAR:
 						if (ci->cvt_null_date_string)
@@ -430,6 +451,12 @@ int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly)
 				}
 			}
 		}
+	}
+	if (loDescribe)
+	{
+		if (loDescribeOnly && shouldParse != nCallParse)
+			*loDescribeOnly = TRUE;
+		nCallParse = shouldParse;
 	}
 	if (bNeedsTrans &&
 	    PARSE_TO_EXEC_ONCE == how_to_prepare)
@@ -573,7 +600,7 @@ RETCODE	Exec_with_parameters_resolved(StatementClass *stmt, EXEC_TYPE exec_type,
 	cursor_type = stmt->options.cursor_type;
 	scroll_concurrency = stmt->options.scroll_concurrency;
 	/* Prepare the statement if possible at backend side */
-	if (HowToPrepareBeforeExec(stmt, FALSE) >= allowParse)
+	if (HowToPrepareBeforeExec(stmt, FALSE, NULL) >= allowParse)
 		prepare_before_exec = TRUE;
 
 MYLOG(DETAIL_LOG_LEVEL, "prepare_before_exec=%d srv=%d\n", prepare_before_exec, stmt->use_server_side_prepare);
@@ -1222,6 +1249,7 @@ PGAPI_Execute(HSTMT hstmt, UWORD flag)
 		 */
 		int	nCallParse = doNothing;
 		BOOL	maybeBatch = FALSE;
+		BOOL	loDescribeOnly = FALSE;
 
 		/*
 		 * Discard the statements a batch execution left queued when it
@@ -1247,24 +1275,28 @@ MYLOG(0, "prepare=%d prepared=%d  batch_size=%d start_row=" FORMAT_LEN "end_row=
 		{
 			if (maybeBatch)
 				stmt->use_server_side_prepare = 0;
-			switch (nCallParse = HowToPrepareBeforeExec(stmt, TRUE))
+			switch (nCallParse = HowToPrepareBeforeExec(stmt, TRUE,
+							&loDescribeOnly))
 			{
 				case shouldParse:
 					if (retval = prepareParameters(stmt, FALSE), SQL_ERROR == retval)
 					{
 						/*
-						 * A statement the driver prepares itself is
-						 * described only to learn the parameter types.
-						 * When the server rejects the Parse, as it does
-						 * for "SELECT ? IS NULL", the statement must run
-						 * undescribed. Inside a transaction that is only
-						 * possible when the statement savepoint can undo
-						 * the failed Parse.
+						 * The describe of a SQL_BINARY or SQL_VARBINARY
+						 * parameter only finds out whether its target is
+						 * a large object; without it the parameter is
+						 * sent as bytea. When the server rejects the
+						 * Parse because it cannot determine a parameter
+						 * type (42P18), as for "SELECT ? IS NULL", the
+						 * statement must run undescribed. Any other error,
+						 * or a describe needed for another parameter,
+						 * fails the statement. Inside a transaction the
+						 * statement can run only when the statement
+						 * savepoint undoes the failed Parse.
 						 */
-						if (PREPARE_BY_THE_DRIVER !=
-						    SC_get_prepare_method(stmt) ||
+						if (!loDescribeOnly ||
 						    NULL == stmt->parsed ||
-						    '\0' == stmt->parsed->sqlstate[0])
+						    0 != strcmp(stmt->parsed->sqlstate, "42P18"))
 							goto cleanup;
 						if (CC_is_in_trans(conn) &&
 						    !(CC_started_rbpoint(conn) &&
