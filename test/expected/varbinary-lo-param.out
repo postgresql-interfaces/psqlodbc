@@ -6,7 +6,6 @@ INSERT INTO varbinlo (id, ba) VALUES (4, ?) (bound buffer)
 INSERT INTO varbinlo (id, o) VALUES (5, ?) (data at execution)
 insert failed with SQLSTATE 22P02
 INSERT INTO varbinlo (id, o) VALUES (6, ?) (bound buffer)
-insert failed with SQLSTATE 22P02
 SELECT ? IS NULL
 Result set:
 0
@@ -31,6 +30,7 @@ SELECT ? IS NULL
 Result set:
 0
 Result set:
+6
 7
 INSERT INTO varbinlo (id, lo_col) VALUES (9, ?) (same binding)
 INSERT INTO varbinlo (id, ba) VALUES (10, ?) (same binding)
@@ -103,6 +103,13 @@ Result set:
 SELECT ? IS NULL
 Result set:
 0
+Result set:
+1
+disconnecting
+oid column with server-side prepare
+connected
+Result set:
+300
 Result set:
 1
 disconnecting

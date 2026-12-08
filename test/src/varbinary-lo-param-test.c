@@ -3,8 +3,10 @@
  * column is a large object ("lo" domain over oid) must be stored as a large
  * object, both with data at execution and with a plain bound buffer, when
  * the driver does not use server-side prepare. A bytea target must keep
- * working, an oid target must fail rather than store oid 0, and a statement
- * whose parameter type the server cannot determine must run.
+ * working. A bound buffer for an oid target is stored as a large object, as
+ * for SQL_LONGVARBINARY, and a data at execution value for one must fail
+ * rather than store oid 0. A statement whose parameter type the server
+ * cannot determine must run.
  *
  * GitHub issue #262.
  */
@@ -319,6 +321,53 @@ first_statement_in_transaction(const char *protocol)
 	test_disconnect();
 }
 
+/*
+ * With server-side prepare, SQLDescribeParam describes the parameter of an
+ * oid column as oid. When lo is a domain over oid, a bound SQL_VARBINARY
+ * buffer for it is stored as a large object, as a SQL_LONGVARBINARY one
+ * is.
+ */
+static void
+oid_with_server_prepare(void)
+{
+	SQLRETURN	rc;
+	HSTMT		hstmt = SQL_NULL_HSTMT;
+	SQLLEN		cbParam = PAYLOAD_LEN;
+	SQLSMALLINT	sqltype, decdigits, nullable;
+	SQLULEN		colsize;
+
+	printf("oid column with server-side prepare\n");
+	test_connect_ext("UseServerSidePrepare=1");
+
+	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt);
+	CHECK_STMT_RESULT(rc, "SQLAllocHandle failed", hstmt);
+	rc = SQLExecDirect(hstmt, (SQLCHAR *)
+		"CREATE TEMPORARY TABLE varbinlo_oid (o oid)", SQL_NTS);
+	CHECK_STMT_RESULT(rc, "CREATE TABLE failed", hstmt);
+
+	rc = SQLPrepare(hstmt, (SQLCHAR *)
+		"INSERT INTO varbinlo_oid (o) VALUES (?)", SQL_NTS);
+	CHECK_STMT_RESULT(rc, "SQLPrepare failed", hstmt);
+	rc = SQLDescribeParam(hstmt, 1, &sqltype, &colsize, &decdigits,
+						  &nullable);
+	CHECK_STMT_RESULT(rc, "SQLDescribeParam failed", hstmt);
+	rc = SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_BINARY,
+						  SQL_VARBINARY, PAYLOAD_LEN, 0, payload,
+						  PAYLOAD_LEN, &cbParam);
+	CHECK_STMT_RESULT(rc, "SQLBindParameter failed", hstmt);
+	rc = SQLExecute(hstmt);
+	CHECK_STMT_RESULT(rc, "SQLExecute failed", hstmt);
+	rc = SQLFreeStmt(hstmt, SQL_CLOSE);
+	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+	rc = SQLFreeStmt(hstmt, SQL_RESET_PARAMS);
+	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+
+	show(hstmt, "SELECT octet_length(lo_get(o)) FROM varbinlo_oid");
+	show(hstmt, "SELECT lo_unlink(o) FROM varbinlo_oid");
+
+	test_disconnect();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -353,7 +402,10 @@ main(int argc, char **argv)
 		"INSERT INTO varbinlo (id, ba) VALUES (3, ?)", 1, 0);
 	insert_varbinary(hstmt,
 		"INSERT INTO varbinlo (id, ba) VALUES (4, ?)", 0, 0);
-	/* oid is not a large object target for SQL_VARBINARY. */
+	/*
+	 * An oid target: data at execution fails, a bound buffer is stored as
+	 * a large object because lo is a domain over oid.
+	 */
 	insert_varbinary(hstmt,
 		"INSERT INTO varbinlo (id, o) VALUES (5, ?)", 1, 1);
 	insert_varbinary(hstmt,
@@ -443,6 +495,7 @@ main(int argc, char **argv)
 	lo_in_manual_transaction();
 	first_statement_in_transaction("7.4-1");
 	first_statement_in_transaction("7.4-0");
+	oid_with_server_prepare();
 
 	return 0;
 }
