@@ -210,4 +210,5 @@ TESTBINS = exe/connect-test \
 	exe/query-timeout-cursor-test \
 	exe/setpos-add-status-test \
 	exe/setpos-add-status-test \
-	exe/declare-fetch-add-rollback-test
+	exe/declare-fetch-add-rollback-test \
+	exe/added-row-rollback-test

@@ -3051,6 +3051,43 @@ MYLOG(DETAIL_LOG_LEVEL, "entering\n");
 
 static QResultClass *positioned_load(StatementClass *stmt, UInt4 flag, const UInt4 *oidint, const char *tid);
 
+/*
+ * Does the row that a logged UPDATE left behind exist ?
+ * The log has the key of the row before the UPDATE. The key after it is
+ * the one logged by the next change of the same row or, when the row
+ * wasn't changed again, the current key of the row.
+ */
+static BOOL
+IndexExists(StatementClass *stmt, QResultClass *res, const Rollback *rollback)
+{
+	const Rollback *next, *rollend = res->rollback + res->rb_count;
+	SQLLEN	index = rollback->index, kres_ridx;
+	KeySet	keys;
+
+	keys.status = 0;
+	for (next = rollback + 1; next < rollend; next++)
+	{
+		if (next->index == index)
+		{
+			keys.blocknum = next->blocknum;
+			keys.offset = next->offset;
+			keys.oid = next->oid;
+			return tupleExists(stmt, &keys);
+		}
+	}
+	kres_ridx = GIdx2KResIdx(index, stmt, res);
+	if (kres_ridx >= 0 && kres_ridx < res->num_cached_keys)
+		keys = res->keyset[kres_ridx];
+	else
+	{
+		/* only declare/fetch mode has keys out of the cache */
+		if (!QR_get_cursor(res) ||
+		    !QR_get_last_bookmark(res, index, &keys))
+			return FALSE;
+	}
+	return tupleExists(stmt, &keys);
+}
+
 static void
 UndoRollback(StatementClass *stmt, QResultClass *res, BOOL partial)
 {
@@ -3134,12 +3171,13 @@ MYLOG(DETAIL_LOG_LEVEL, "pidx=" FORMAT_LEN ",midx=" FORMAT_LEN "\n", pidx, midx)
 MYLOG(DETAIL_LOG_LEVEL, "delete[%d].index=" FORMAT_LEN "\n", j, rollback[j].index);
 								break;
 							}
-							/*else if (SQL_UPDATE == rollback[j].option)
+							else if (SQL_UPDATE == rollback[j].option)
 							{
-MYLOG(DETAIL_LOG_LEVEL, "update[%d].index=%d\n", j, rollback[j].index);
+MYLOG(DETAIL_LOG_LEVEL, "update[%d].index=" FORMAT_LEN "\n",
+	  j, rollback[j].index);
 								if (IndexExists(stmt, res, rollback + j))
 									break;
-							}*/
+							}
 						}
 					}
 					if (j <= i)
