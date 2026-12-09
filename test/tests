@@ -201,4 +201,5 @@ TESTBINS = exe/connect-test \
 	exe/savepoint-reload-lock-test \
 	exe/ird-describe-fail-test \
 	exe/need-data-rollback-test \
-	exe/large-object-cancel-test
+	exe/large-object-cancel-test \
+	exe/setpos-multirow-data-at-exec-test

@@ -1856,10 +1856,19 @@ MYLOG(DETAIL_LOG_LEVEL, "ipdopts=%p\n", ipdopts);
 		{
 			/**SC_reset_delegate(retval, stmt);**/
 			retval = dequeueNeedDataCallback(retval, stmt);
-			goto cleanup;
+			if (SQL_NEED_DATA != retval)
+				goto cleanup;
+			/*
+			 * A callback of SQLSetPos or SQLBulkOperations has started
+			 * the next row on a new delegate statement, and that row has
+			 * data-at-execution columns too. Its parameters, not those of
+			 * the dropped estmt, give the token below.
+			 */
+			estmt = stmt->execute_delegate ? stmt->execute_delegate : stmt;
+			apdopts = SC_get_APDF(estmt);
+			ipdopts = SC_get_IPDF(estmt);
 		}
-
-		if (retval = PGAPI_Execute(estmt, flag), SQL_NEED_DATA != retval)
+		else if (retval = PGAPI_Execute(estmt, flag), SQL_NEED_DATA != retval)
 		{
 			goto cleanup;
 		}
