@@ -232,6 +232,16 @@ ER_ReturnError(PG_ErrorInfo *pgerror,
 	MYLOG(0, "entering status = %d, msg = #%s#\n", error->status, msg);
 	msglen = error->errsize;
 	/*
+	 *	Records are numbered from 1, and -1 is the request that
+	 *	PGAPI_GetDiagField() makes for SQL_DIAG_NUMBER. Any other
+	 *	number is not a record. A driver manager that counts the
+	 *	records of a very long message in a SQLSMALLINT goes on from
+	 *	32767 to -32768, and must get an error there, or it reads the
+	 *	following pieces up to 0 and then record 1 again.
+	 */
+	if (RecNumber <= 0 && RecNumber != -1)
+		return SQL_ERROR;
+	/*
 	 *	Even though an application specifies a larger error message
 	 *	buffer, the driver manager changes it silently.
 	 *	Therefore we divide the error message into ...
