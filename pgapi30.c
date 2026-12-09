@@ -1661,10 +1661,18 @@ IRDGetField(DescriptorClass *desc, SQLSMALLINT RecNumber,
 				"associated statement is not prepared");
 			return SQL_ERROR;
 		}
+		/*
+		 * PGAPI_ColAttributes() can describe the statement on the server,
+		 * which locks the connection for the statement. The call on the
+		 * statement must end here, as in SQLColAttribute(), to release the
+		 * lock and to roll a failed describe back.
+		 */
+		StartRollbackState(stmt);
 		ret = PGAPI_ColAttributes(stmt, RecNumber,
 			FieldIdentifier, Value,
 			BufferLength > SHRT_MAX ? SHRT_MAX : (SQLSMALLINT) BufferLength,
 				&pcbL, &ival);
+		ret = DiscardStatementSvp(stmt, ret, FALSE);
 		len = pcbL;
 	}
 	switch (rettype)

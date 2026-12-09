@@ -198,4 +198,5 @@ TESTBINS = exe/connect-test \
 	exe/foreignkeys-long-schema-test \
 	exe/from-function-test \
 	exe/sjis2004-backslash-test \
-	exe/savepoint-reload-lock-test
+	exe/savepoint-reload-lock-test \
+	exe/ird-describe-fail-test

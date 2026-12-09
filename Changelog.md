@@ -7,6 +7,7 @@ Release notes for psqlODBC, converted from docs/release.html and docs/release-7.
 Fixes:
 
 - After a `ROLLBACK TO SAVEPOINT` undid a positioned update or delete of an updatable cursor, another thread that then used the connection waited without end. The driver reloads the rows of the cursor after such a rollback, and the reload left the connection locked for the cursor's statement.
+- Reading an IRD field with SQLGetDescField or SQLGetDescRec after a failed describe of the statement left the connection locked, so other threads that used the connection waited without end. Inside a transaction, the failed describe also left the transaction aborted. The describe is now rolled back as for SQLColAttribute: to the statement's savepoint with `Protocol=7.4-2`, and with `Protocol=7.4-1` by rolling back the whole transaction.
 
 ## 18.00.0009
 
