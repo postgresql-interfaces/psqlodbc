@@ -5134,20 +5134,39 @@ cleanup:
 RETCODE
 SC_pos_refresh(StatementClass *stmt, SQLSETPOSIROW irow , SQLULEN global_ridx)
 {
+	CSTR	func = "SC_pos_refresh";
 	RETCODE	ret;
 	IRDFields	*irdflds = SC_get_IRDF(stmt);
+	QResultClass	*res;
 	/* save the last_fetch_count */
 	SQLLEN		last_fetch = stmt->last_fetch_count;
 	SQLLEN		last_fetch2 = stmt->last_fetch_count_include_ommitted;
 	SQLSETPOSIROW	bind_save = stmt->bind_row;
-	BOOL		tuple_reload = FALSE;
+	/* and the position, SC_fetch() moves it */
+	SQLLEN		currTuple_save = stmt->currTuple;
+	SQLLEN		next_save = 0, res_ridx;
+	TupleField	*tuple_save = NULL;
+	BOOL		tuple_reload = FALSE, useCursor;
 
+	if (!(res = SC_get_Curres(stmt)))
+	{
+		SC_set_error(stmt, STMT_INVALID_CURSOR_STATE_ERROR,
+					 "Null statement result in SC_pos_refresh.", func);
+		return SQL_ERROR;
+	}
+	/* SC_fetch() copies the row from the cache */
+	res_ridx = GIdx2CacheIdx(global_ridx, stmt, res);
+	if (res_ridx < 0 || res_ridx >= QR_get_num_cached_tuples(res))
+	{
+		SC_set_error(stmt, STMT_ROW_OUT_OF_RANGE,
+					 "the row is not in the rowset", func);
+		return SQL_ERROR;
+	}
 	if (stmt->options.cursor_type == SQL_CURSOR_KEYSET_DRIVEN)
 		tuple_reload = TRUE;
 	else
 	{
-		QResultClass	*res = SC_get_Curres(stmt);
-		if (res && res->keyset)
+		if (res->keyset)
 		{
 			SQLLEN kres_ridx = GIdx2KResIdx(global_ridx, stmt, res);
 			if (kres_ridx >= 0 && kres_ridx < QR_get_num_cached_tuples(res))
@@ -5163,11 +5182,33 @@ SC_pos_refresh(StatementClass *stmt, SQLSETPOSIROW irow , SQLULEN global_ridx)
 			return ret;
 	}
 	stmt->bind_row = irow;
+	/*
+	 * SC_fetch() doesn't fetch the current row but the one following it,
+	 * which is the row next to currTuple, or with declare/fetch the next
+	 * one to read in the cache. So step back to the row before the one
+	 * to refresh, the same way as PGAPI_ExtendedFetch() does before it
+	 * fetches a rowset.
+	 */
+	stmt->currTuple = (SQLLEN) global_ridx - 1;
+	useCursor = (SC_is_fetchcursor(stmt) && NULL != QR_get_cursor(res));
+	if (useCursor)
+	{
+		next_save = res->fetch_number;
+		tuple_save = res->tupleField;
+		QR_set_next_in_cache(res, res_ridx);
+	}
 	ret = SC_fetch(stmt);
 	/* restore the last_fetch_count */
 	stmt->last_fetch_count = last_fetch;
 	stmt->last_fetch_count_include_ommitted = last_fetch2;
 	stmt->bind_row = bind_save;
+	/* and the position */
+	stmt->currTuple = currTuple_save;
+	if (useCursor)
+	{
+		QR_set_next_in_cache(res, next_save);
+		res->tupleField = tuple_save;
+	}
 	if (irdflds->rowStatusArray)
 	{
 		switch (ret)
