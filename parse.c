@@ -819,6 +819,7 @@ ColAttSet(StatementClass *stmt, TABLE_INFO *rti)
 	Int2		attid;
 	int		i, num_fields;
 	BOOL		fi_reuse, updatable, call_xxxxx;
+	BOOL		refreshed = FALSE;
 
 MYLOG(0, "entering\n");
 
@@ -881,8 +882,16 @@ MYPRINTF(0, "->%d\n", updatable);
 			}
 			else
 			{
-				if (attid > 0)
+				/*
+				 * The cached info may be stale, so read it again.
+				 * Do that only once: it reads the info of all the
+				 * columns of the table, so a column which doesn't
+				 * match the refreshed info wouldn't match after
+				 * another refresh either.
+				 */
+				if (attid > 0 && !refreshed)
 				{
+					refreshed = TRUE;
 					/*
 					 * getColumnsInfo() may replace rti->col_info
 					 * (and free the old object), so search the
