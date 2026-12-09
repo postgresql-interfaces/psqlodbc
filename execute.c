@@ -1144,7 +1144,7 @@ SC_setInsertedTable(StatementClass *stmt, RETCODE retval)
 	if (strnicmp(cmd, "insert", len))
 		return;
 	cmd += len;
-	while (isspace((UCHAR) *(++cmd)));
+	while (isspace((UCHAR) *cmd)) cmd++;
 	if (!*cmd)
 		return;
 	len = 4;

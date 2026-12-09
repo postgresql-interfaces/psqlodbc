@@ -224,4 +224,5 @@ TESTBINS = exe/connect-test \
 	exe/diagrecw-second-record-test \
 	exe/diagrecw-second-record-test \
 	exe/parse-log-size-test \
-	exe/param-decimal-point-test
+	exe/param-decimal-point-test \
+	exe/insert-ignored-rows-test
