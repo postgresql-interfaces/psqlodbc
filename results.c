@@ -910,9 +910,17 @@ MYLOG(DETAIL_LOG_LEVEL, "COLUMN_SCALE=" FORMAT_LEN "\n", value);
 			break;
 		case SQL_DESC_LITERAL_PREFIX:
 			p = pgtype_literal_prefix(conn, field_type);
+			/*
+			 * A NULL p makes this a numeric field below, which leaves the
+			 * buffer unwritten. A type without a prefix gets "".
+			 */
+			if (!p)
+				p = NULL_STRING;
 			break;
 		case SQL_DESC_LITERAL_SUFFIX:
 			p = pgtype_literal_suffix(conn, field_type);
+			if (!p)
+				p = NULL_STRING;
 			break;
 		case SQL_DESC_UNNAMED:
 			value = (fi && NAME_IS_NULL(fi->column_name) && NAME_IS_NULL(fi->column_alias)) ? SQL_UNNAMED : SQL_NAMED;

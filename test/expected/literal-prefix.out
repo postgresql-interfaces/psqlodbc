@@ -1,0 +1,38 @@
+connected
+
+-- Column 1: textcol --
+SQLColAttribute SQL_DESC_LITERAL_PREFIX: "'" (length 1)
+SQLGetDescField SQL_DESC_LITERAL_PREFIX: "'" (length 1)
+SQLColAttribute SQL_DESC_LITERAL_SUFFIX: "'" (length 1)
+SQLGetDescField SQL_DESC_LITERAL_SUFFIX: "'" (length 1)
+
+-- Column 2: int4col --
+SQLColAttribute SQL_DESC_LITERAL_PREFIX: "" (length 0)
+SQLGetDescField SQL_DESC_LITERAL_PREFIX: "" (length 0)
+SQLColAttribute SQL_DESC_LITERAL_SUFFIX: "" (length 0)
+SQLGetDescField SQL_DESC_LITERAL_SUFFIX: "" (length 0)
+
+-- Column 3: int8col --
+SQLColAttribute SQL_DESC_LITERAL_PREFIX: "" (length 0)
+SQLGetDescField SQL_DESC_LITERAL_PREFIX: "" (length 0)
+SQLColAttribute SQL_DESC_LITERAL_SUFFIX: "" (length 0)
+SQLGetDescField SQL_DESC_LITERAL_SUFFIX: "" (length 0)
+
+-- Column 4: numericcol --
+SQLColAttribute SQL_DESC_LITERAL_PREFIX: "" (length 0)
+SQLGetDescField SQL_DESC_LITERAL_PREFIX: "" (length 0)
+SQLColAttribute SQL_DESC_LITERAL_SUFFIX: "" (length 0)
+SQLGetDescField SQL_DESC_LITERAL_SUFFIX: "" (length 0)
+
+-- Column 5: float8col --
+SQLColAttribute SQL_DESC_LITERAL_PREFIX: "" (length 0)
+SQLGetDescField SQL_DESC_LITERAL_PREFIX: "" (length 0)
+SQLColAttribute SQL_DESC_LITERAL_SUFFIX: "" (length 0)
+SQLGetDescField SQL_DESC_LITERAL_SUFFIX: "" (length 0)
+
+-- Column 6: datecol --
+SQLColAttribute SQL_DESC_LITERAL_PREFIX: "'" (length 1)
+SQLGetDescField SQL_DESC_LITERAL_PREFIX: "'" (length 1)
+SQLColAttribute SQL_DESC_LITERAL_SUFFIX: "'" (length 1)
+SQLGetDescField SQL_DESC_LITERAL_SUFFIX: "'" (length 1)
+disconnecting

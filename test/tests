@@ -215,4 +215,6 @@ TESTBINS = exe/connect-test \
 	exe/declare-fetch-added-rows-test \
 	exe/declare-fetch-last-test \
 	exe/setpos-refresh-test \
-	exe/rowcount-no-count-test
+	exe/rowcount-no-count-test \
+	exe/rowcount-no-count-test \
+	exe/literal-prefix-test
