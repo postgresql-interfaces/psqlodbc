@@ -138,8 +138,11 @@ PGAPI_DriverConnect(HDBC hdbc,
 
 	/*
 	 * The encoding of the connect string: UTF-8 when it came through
-	 * the Unicode entry point, otherwise that of the locale (the same
-	 * one CC_connect() sends as client_encoding).
+	 * the Unicode entry point, otherwise the code set of the locale
+	 * (see derive_locale_encoding_code()). This need not be the
+	 * client_encoding that CC_connect() sends, which goes by the name
+	 * of the locale only: for zh_TW, a BIG5 locale whose name has no
+	 * code set, it is BIG5 here and SQL_ASCII there.
 	 */
 	ccsc = CC_is_in_unicode_driver(conn) ? UTF8 : derive_locale_encoding_code();
 
@@ -286,8 +289,7 @@ MYLOG(DETAIL_LOG_LEVEL, "before CC_connect\n");
 		 * applications (Access) by implementing the correct behavior,
 		 * anyway.
 		 */
-		/*strncpy_null(szConnStrOut, connStrOut, cbConnStrOutMax);*/
-		strncpy((char *) szConnStrOut, connStrOut, cbConnStrOutMax);
+		strncpy_null((char *) szConnStrOut, connStrOut, cbConnStrOutMax);
 
 		if (len >= cbConnStrOutMax)
 		{
@@ -555,11 +557,15 @@ dconn_get_attributes(copyfunc func, const char *connect_string, ConnInfo *ci, in
 
 			case OPENING_BRACKET:
 				delp = strchr(value, '\0');
+				/*
+				 * The last value must be closed like any other.
+				 * An unclosed one is what is left of a string cut
+				 * short inside the value, for example at a NUL, and
+				 * the keywords after the cut would be lost without
+				 * an error. It has no delimiter to restore.
+				 */
 				if (delp >= termp)
-				{
-					eoftok = TRUE;
-					break;
-				}
+					delp = NULL;
 				/* Where's a corresponding closing bracket? */
 				closep = find_closing_bracket(value, ccsc, &ambiguous);
 				if (ambiguous)

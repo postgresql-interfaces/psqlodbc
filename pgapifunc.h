@@ -224,6 +224,15 @@ RETCODE SQL_API PGAPI_ParamOptions(
 				   HSTMT hstmt,
 				   SQLULEN crow,
 				   SQLULEN *pirow);
+BOOL PGAPI_CatalogObjectExists(
+				  HSTMT hstmt,
+				  BOOL procedure,
+				  const SQLCHAR *szSchemaName,
+				  SQLSMALLINT cbSchemaName,
+				  const SQLCHAR *szObjectName,
+				  SQLSMALLINT cbObjectName,
+				  BOOL any_schema,
+				  UWORD flag);
 RETCODE SQL_API PGAPI_PrimaryKeys(
 				  HSTMT hstmt,
 				  const SQLCHAR *szCatalogName,

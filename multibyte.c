@@ -19,6 +19,10 @@
 #include <stdlib.h>
 #ifndef	WIN32
 #include <locale.h>
+#include <langinfo.h>
+#ifdef	HAVE_XLOCALE_H
+#include <xlocale.h>	/* newlocale() and nl_langinfo_l() on macOS */
+#endif
 #endif
 #ifndef	TRUE
 #define	TRUE	1
@@ -250,12 +254,13 @@ pg_mb_maxlen(int characterset_code)
 }
 
 /*
- * Most lead byte rules below follow the server's pg_*_mblen().  A byte is
- * taken as a trail byte only if it lies in the encoding's trail range
- * (at least never below 0x40, or never below 0x80 for the EUC family),
- * so that a quote, an escape or a parameter marker following a lead byte
- * is still seen as itself and gets escaped.  The server's verifier
- * rejects such a sequence anyway.
+ * Most lead byte rules below follow the server's pg_*_mblen().  Except in
+ * BIG5, a byte is taken as a trail byte only if it lies in the encoding's
+ * trail range (at least never below 0x40, or never below 0x80 for the EUC
+ * family), so that a quote, an escape or a parameter marker following a
+ * lead byte is seen as itself and gets escaped.  The server rejects such a
+ * sequence in those encodings.  BIG5 takes any byte but zero after a lead
+ * byte, because the server does (see there).
  */
 #define	MB_TRAIL_40(c)	((c) >= 0x40 && (c) != 0x7f && (c) <= 0xfe)
 #define	MB_TRAIL_80(c)	((c) >= 0x80 && (c) <= 0xfe)
@@ -330,8 +335,24 @@ pg_CS_stat(int stat,unsigned int character,int characterset_code)
 					stat = 0;
 			}
 			break;
-/* Chinese Big5 Support. */
+/*
+ * Chinese Big5 Support.  The server checks only that the second byte
+ * isn't zero, and its conversions to EUC_TW and MULE_INTERNAL compute a
+ * character from any second byte.  A quote after a lead byte is therefore
+ * part of the character for the server, and doubling it would end the
+ * literal.
+ */
 		case BIG5:
+			{
+				if (stat < 2 &&
+					character > 0x7F)
+					stat = 2;
+				else if (stat == 2)
+					stat = 1;
+				else
+					stat = 0;
+			}
+			break;
 /* Chinese GBK Support. */
 		case GBK:
 /* Korian UHC Support. */
@@ -573,6 +594,42 @@ derive_locale_encoding(const char *dbencoding)
 	return wenc;
 }
 
+#ifndef	WIN32
+/*
+ *	Code sets that the C library reports for a multibyte locale under a
+ *	name that libpq does not know, with the encoding they are scanned in.
+ *	Compare encoding_match_list in the server's chklocale.c.
+ */
+static pg_CS Codeset_Alias[] =
+{
+	{ "BIG5-HKSCS",	BIG5 },
+	{ "BIG5HKSCS",	BIG5 },
+	{ "CP950",	BIG5 },
+	{ "GB2312",	EUC_CN },
+	{ "CP936",	GBK },
+	{ "CP949",	UHC },
+	{ "CP932",	SJIS },
+	{ "PCK",	SJIS },
+	{ "WINDOWS-31J",	SJIS },
+	{ "SHIFT_JISX0213",	SHIFT_JIS_2004 },
+	{ "OTHER",	OTHER }
+};
+
+/* The encoding of a code set name, or OTHER if the driver knows none. */
+static int
+codeset_to_code(const char *codeset)
+{
+	int	i, c = pg_CS_code(codeset);
+
+	for (i = 0; OTHER == c && Codeset_Alias[i].code != OTHER; i++)
+	{
+		if (0 == stricmp(codeset, Codeset_Alias[i].name))
+			c = Codeset_Alias[i].code;
+	}
+	return c;
+}
+#endif /* WIN32 */
+
 /*
  *	The character set code corresponding to the current locale, i.e.
  *	the encoding of the strings passed through the ANSI entry points.
@@ -580,7 +637,51 @@ derive_locale_encoding(const char *dbencoding)
 int
 derive_locale_encoding_code(void)
 {
-	const char *wenc = derive_locale_encoding(NULL_STRING);
+	const char *wenc;
+#ifndef	WIN32
+	const char *loc, *ptr;
+	char	locbuf[128];
+	locale_t	lc;
+	int	code = OTHER;
+
+	/*
+	 *	The name of a locale need not give its code set: glibc's zh_TW
+	 *	is a BIG5 locale and zh_HK a BIG5-HKSCS one.  If a connection
+	 *	string there is read as single-byte text, a '}' that is the second
+	 *	byte of a character ends a braced value.  So when the name gives
+	 *	no code set the driver knows, ask the C library for the code set
+	 *	of the locale.  The environment stands in only for the C or POSIX
+	 *	locale, which an application has when it never set one.
+	 *
+	 *	derive_locale_encoding() goes by the name only, because it
+	 *	also chooses client_encoding.
+	 */
+	if (NULL == getenv("PGCLIENTENCODING"))
+	{
+		locbuf[0] = '\0';
+		if ((loc = setlocale(LC_CTYPE, NULL)) != NULL)
+			strncpy_null(locbuf, loc, sizeof(locbuf));
+		if (!locbuf[0] || 0 == strcmp(locbuf, "C") ||
+			0 == strcmp(locbuf, "POSIX"))
+		{
+			if (((loc = getenv("LC_ALL")) != NULL && loc[0]) ||
+				((loc = getenv("LC_CTYPE")) != NULL && loc[0]) ||
+				((loc = getenv("LANG")) != NULL && loc[0]))
+				strncpy_null(locbuf, loc, sizeof(locbuf));
+		}
+		if ((ptr = strchr(locbuf, '.')) != NULL)
+			code = codeset_to_code(ptr + 1);
+		if (OTHER == code &&
+			(lc = newlocale(LC_CTYPE_MASK, locbuf, (locale_t) 0)) != 0)
+		{
+			code = codeset_to_code(nl_langinfo_l(CODESET, lc));
+			freelocale(lc);
+		}
+		MYLOG(0, "locale=%s code=%d\n", locbuf, code);
+		return OTHER == code ? SQL_ASCII : code;
+	}
+#endif /* WIN32 */
+	wenc = derive_locale_encoding(NULL_STRING);
 
 	return wenc ? pg_CS_code(wenc) : SQL_ASCII;
 }

@@ -1,0 +1,41 @@
+connected
+disconnecting
+connected
+disconnecting
+connected
+
+SHIFT_JIS_2004, standard_conforming_strings off
+Parameter with another character after the lead byte
+Result set:
+same text
+Parameter with the character before a letter
+failed
+HY000=The parameter value has a character that the server converts to a backslash
+Parameter with the character before a quote
+failed
+HY000=The parameter value has a character that the server converts to a backslash
+Table name with the character before a quote
+failed
+HY000=A name argument has a character that the server converts to a backslash
+failed
+HY000=A name argument has a character that the server converts to a backslash
+disconnecting
+connected
+
+SHIFT_JIS_2004, standard_conforming_strings on
+Parameter with the character before a letter
+Result set:
+same text
+Table name with the character
+failed
+HY000=A name argument has a character that the server converts to a backslash
+disconnecting
+connected
+
+SJIS, standard_conforming_strings off
+Parameter with the character before a letter
+Result set:
+same text
+disconnecting
+connected
+disconnecting

@@ -1,0 +1,40 @@
+connected
+Creating test tables items and u
+
+Opening a cursor for update on: SELECT id, note FROM U&"items" ORDER BY id
+fetched note 'items'
+SQLSetPos UPDATE failed
+HYC00=Only SQL_POSITION/REFRESH is supported for PGAPI_SetPos
+
+Opening a cursor for update on: SELECT id, note FROM u&"\0069tems" ORDER BY id
+fetched note 'items'
+SQLSetPos UPDATE failed
+HYC00=Only SQL_POSITION/REFRESH is supported for PGAPI_SetPos
+
+Opening a cursor for update on: SELECT id, U&"note" FROM items ORDER BY id
+fetched note 'items'
+SQLSetPos UPDATE failed
+HYC00=Only SQL_POSITION/REFRESH is supported for PGAPI_SetPos
+
+Querying items and u
+Result set:
+items	1	items
+u	1	u
+u	2	u
+u	3	u
+
+Opening a cursor for update on: SELECT id, note FROM items WHERE U&"id" = 1
+fetched note 'items'
+SQLSetPos UPDATE succeeded
+
+Querying items and u
+Result set:
+items	1	changed
+u	1	u
+u	2	u
+u	3	u
+
+Inserting into U&"items"
+Result set:
+NULL
+disconnecting

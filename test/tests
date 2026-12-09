@@ -25,6 +25,7 @@ TESTBINS = exe/connect-test \
 	exe/param-conversions-test \
 	exe/parse-test \
 	exe/identity-test \
+	exe/identity-stale-cache-test \
 	exe/notice-test \
 	exe/arraybinding-test \
 	exe/insertreturning-test \
@@ -40,6 +41,8 @@ TESTBINS = exe/connect-test \
 	exe/foreignkeys-long-database-test \
 	exe/refcursor-name-reuse-test \
 	exe/escape-multibyte-test \
+	exe/client-encoding-change-test \
+	exe/literal-continuation-test \
 	exe/keyset-from-quote-test \
 	exe/cursors-test \
 	exe/cursor-movement-test \
@@ -72,6 +75,7 @@ TESTBINS = exe/connect-test \
 	exe/params-batch-exec-test \
 	exe/params-batch-putdata-error-test \
 	exe/insert-batch-fold-test \
+	exe/insert-batch-fold-escape-test \
 	exe/lost-connection-commit-test \
 	exe/fetch-refcursors-test \
 	exe/descrec-test \
@@ -103,18 +107,24 @@ TESTBINS = exe/connect-test \
 	exe/columns-sizes-test \
 	exe/connection-dead-test \
 	exe/connstr-out-truncation-test \
+	exe/connstring-locale-codeset-test \
 	exe/connstring-long-test \
 	exe/connstring-mbcs-test \
 	exe/connstring-unclosed-brace-test \
 	exe/declare-fetch-add-after-error-test \
 	exe/declare-fetch-fn-escape-test \
+	exe/declare-fetch-move-add-test \
 	exe/declare-fetch-move-test \
 	exe/declare-fetch-rollback-eof-test \
 	exe/declare-fetch-savepoint-test \
 	exe/discard-output-param-test \
 	exe/dollar-identifier-test \
+	exe/dollar-quote-close-test \
+	exe/unicode-identifier-test \
 	exe/escape-nesting-test \
 	exe/fn-convert-output-param-test \
+	exe/fn-convert-param-quote-test \
+	exe/fn-long-name-test \
 	exe/fn-unclosed-escape-test \
 	exe/int8-as-default-ctype-test \
 	exe/ident-fold-single-byte-test \
@@ -139,6 +149,8 @@ TESTBINS = exe/connect-test \
 	exe/param-embedded-nul-test \
 	exe/param-marker-limit-test \
 	exe/parse-case-test \
+	exe/parse-empty-literal-test \
+	exe/parse-array-test \
 	exe/parse-cte-transaction-test \
 	exe/positioned-delete-savepoint-test \
 	exe/primarykeys-fallback-test \
@@ -148,11 +160,13 @@ TESTBINS = exe/connect-test \
 	exe/setpos-extra-column-test \
 	exe/setpos-truncated-value-test \
 	exe/output-param-default-ctype-test \
+	exe/output-param-after-comment-test \
 	exe/specialcolumns-schema-test \
 	exe/sslmode-test \
 	exe/stale-parse-test \
 	exe/star-expansion-test \
 	exe/subclass-tableoid-test \
+	exe/subclass-stale-cache-test \
 	exe/param-negative-length-test \
 	exe/ird-smallint-fields-test \
 	exe/bool-param-length-test \
@@ -162,6 +176,7 @@ TESTBINS = exe/connect-test \
 	exe/positioned-delete-rollback-test \
 	exe/query-timeout-test \
 	exe/inheritance-keyset-test \
+	exe/inheritance-rename-test \
 	exe/bulk-bookmark-declare-fetch-test \
 	exe/bulkadd-before-fetch-test \
 	exe/fetch-before-first-test \
@@ -175,4 +190,11 @@ TESTBINS = exe/connect-test \
 	exe/diag-threads-test \
 	exe/diagnostic-w-test \
 	exe/desc-threads-test \
-	exe/varbinary-lo-param-test
+	exe/varbinary-lo-param-test \
+	exe/big5-quote-test \
+	exe/catalog-search-path-test \
+	exe/catalog-schema-change-test \
+	exe/catalog-name-fallback-test \
+	exe/foreignkeys-long-schema-test \
+	exe/from-function-test \
+	exe/sjis2004-backslash-test

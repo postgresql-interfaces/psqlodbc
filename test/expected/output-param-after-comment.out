@@ -1,0 +1,26 @@
+connected
+disconnecting
+
+UseServerSidePrepare=1
+connected
+no comments: first a, second line 1<LF>line 2|c
+line comments ending in a comma: first a, second line 1<LF>line 2|c
+line comments ending in a parenthesis: first a, second line 1<LF>line 2|c
+line comments: first a, second line 1<LF>line 2|c
+block comments: first a, second line 1<LF>line 2|c
+comments ahead of the separators: first a, second line 1<LF>line 2|c
+block comment after the first parameter: first a, second line 1<LF>line 2|c
+line comment after the first parameter: first a, second line 1<LF>line 2|c
+disconnecting
+
+UseServerSidePrepare=0
+connected
+no comments: first a, second line 1<LF>line 2|c
+line comments ending in a comma: first a, second line 1<LF>line 2|c
+line comments ending in a parenthesis: first a, second line 1<LF>line 2|c
+line comments: first a, second line 1<LF>line 2|c
+block comments: first a, second line 1<LF>line 2|c
+comments ahead of the separators: first a, second line 1<LF>line 2|c
+block comment after the first parameter: first a, second line 1<LF>line 2|c
+line comment after the first parameter: first a, second line 1<LF>line 2|c
+disconnecting

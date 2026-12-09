@@ -1,0 +1,59 @@
+connected
+Check SQLPrimaryKeys for an existing table without a key
+Result set:
+Check SQLSpecialColumns for an existing table without a key
+Result set:
+Check SQLStatistics for an existing table without an index
+Result set:
+Check SQLColumns for an existing table without the column
+Result set:
+Check SQLColumnPrivileges for an existing table without the column
+Result set:
+Check SQLForeignKeys for an existing table without a foreign key
+Result set:
+Check SQLColumnPrivileges without a schema for a table in another schema
+Result set:
+Check SQLTables for a view when tables are asked for
+Result set:
+Check SQLTables for a schema without tables
+Result set:
+Check SQLTablePrivileges for a sequence
+Result set:
+Check SQLProcedureColumns for a function without parameters
+Result set:
+Check SQLProcedures for a schema without functions
+Result set:
+Check SQLPrimaryKeys for upper-case names of a lower-case table
+Result set:
+contrib_regression	public	fallback_plain	col	1	fallback_plain_pkey
+Check SQLStatistics for upper-case names of a lower-case table
+Result set:
+contrib_regression	public	fallback_plain	0	public	fallback_plain_pkey	3	1	col
+Check SQLColumns for an upper-case name of a lower-case column
+Result set:
+contrib_regression	public	FALLBACK_T	val
+Check SQLForeignKeys for an upper-case name of one of the tables
+Result set:
+contrib_regression	public	fallback_plain	col	contrib_regression	public	fallback_ref	col
+Check SQLTables for the user's schema without tables
+Result set:
+Check SQLPrimaryKeys for a table without a key in the user's schema
+Result set:
+Check SQLColumns for a table without the column in the user's schema
+Result set:
+Check SQLPrimaryKeys for a table without a key found in public
+Result set:
+Check SQLPrimaryKeys for a table that is only in public
+Result set:
+contrib_regression	public	fallback_plain	col	1	fallback_plain_pkey
+Check SQLColumns for a table that is only in public
+Result set:
+contrib_regression	public	fallback_plain	col
+Check SQLTables for views in the user's schema
+Result set:
+Check SQLTables for a table that is only in public
+Result set:
+contrib_regression	public	fallback_plain	TABLE	
+Check SQLTablePrivileges for a sequence in the user's schema
+Result set:
+disconnecting

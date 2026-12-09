@@ -1,0 +1,58 @@
+connected
+
+set_config() to schemachange_a
+accounts in SQL statements:
+Result set:
+schemachange_a	accounts
+SQLPrimaryKeys:
+Result set:
+schemachange_a	accounts	id
+SQLStatistics:
+Result set:
+schemachange_a	accounts	id
+SQLForeignKeys:
+Result set:
+schemachange_a	accounts	parent_id
+
+set_config() to schemachange_b
+accounts in SQL statements:
+Result set:
+schemachange_b	accounts
+SQLPrimaryKeys:
+Result set:
+schemachange_b	accounts	status
+SQLStatistics:
+Result set:
+schemachange_b	accounts	status
+SQLForeignKeys:
+Result set:
+schemachange_b	accounts	id
+
+SET search_path TO schemachange_a in a transaction
+accounts in SQL statements:
+Result set:
+schemachange_a	accounts
+SQLPrimaryKeys:
+Result set:
+schemachange_a	accounts	id
+SQLStatistics:
+Result set:
+schemachange_a	accounts	id
+SQLForeignKeys:
+Result set:
+schemachange_a	accounts	parent_id
+
+rollback, which returns to schemachange_b
+accounts in SQL statements:
+Result set:
+schemachange_b	accounts
+SQLPrimaryKeys:
+Result set:
+schemachange_b	accounts	status
+SQLStatistics:
+Result set:
+schemachange_b	accounts	status
+SQLForeignKeys:
+Result set:
+schemachange_b	accounts	id
+disconnecting

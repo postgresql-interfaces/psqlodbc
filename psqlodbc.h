@@ -160,8 +160,16 @@ void		debug_memory_check(void);
  */
 #define NAMEDATALEN_V73					64
 
+/*
+ * Size of a buffer that holds a name, terminator included. The server's
+ * limit of NAMEDATALEN - 1 bytes is counted in the server encoding, whereas
+ * the driver holds names in the client encoding (always UTF-8 in the
+ * Unicode driver), in which a name may take up to 4 times as many bytes.
+ */
+#define NAME_STORAGE_LEN_FOR(namedatalen)	(4 * ((namedatalen) - 1) + 1)
+
 #ifndef NAMESTORAGELEN
-#define NAMESTORAGELEN					64
+#define NAMESTORAGELEN					NAME_STORAGE_LEN_FOR(NAMEDATALEN_V73)
 #endif   /* NAMESTORAGELEN */
 
 #ifndef	WIN32
@@ -491,9 +499,9 @@ BOOL isSqlServr(void);
 #define MAX_TABLE_LEN				NAMEDATALEN
 #define MAX_COLUMN_LEN				NAMEDATALEN
 #define NAME_FIELD_SIZE				NAMEDATALEN /* size of name fields */
-#if (NAMEDATALEN > NAMESTORAGELEN)
+#if (NAME_STORAGE_LEN_FOR(NAMEDATALEN) > NAMESTORAGELEN)
 #undef	NAMESTORAGELEN
-#define	NAMESTORAGELEN	NAMEDATALEN
+#define	NAMESTORAGELEN	NAME_STORAGE_LEN_FOR(NAMEDATALEN)
 #endif
 #endif /* NAMEDATALEN */
 #define MAX_CURSOR_LEN				32

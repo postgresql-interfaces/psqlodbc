@@ -1,0 +1,14 @@
+connected
+Creating test tables dq_close.comments and dq_close.accounts
+Opening a cursor on dq_close.comments for update
+Deleting the row through the cursor
+
+Querying dq_close.comments
+Result set:
+alice	hi
+
+Querying dq_close.accounts
+Result set:
+admin
+alice
+disconnecting

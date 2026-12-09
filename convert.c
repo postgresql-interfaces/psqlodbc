@@ -900,6 +900,44 @@ valid_int_literal(const char *str, SQLLEN len, BOOL *negative)
 	return TRUE;
 }
 
+/*
+ * Return TRUE when the len bytes at str are one numeric literal: an
+ * optional minus sign, digits, an optional fraction and an optional
+ * exponent, and optional white space after it. Such a text holds no
+ * quote and no backslash, so it can be put between quotes as it is.
+ */
+static BOOL
+valid_numeric_literal(const char *str, SQLLEN len)
+{
+	SQLLEN i = 0;
+
+	if (i < len && str[i] == '-')
+		i++;
+	if (i >= len || !isdigit((UCHAR) str[i]))
+		return FALSE;
+	for (; i < len && isdigit((UCHAR) str[i]); i++)
+		;
+	if (i < len && str[i] == '.')
+	{
+		for (i++; i < len && isdigit((UCHAR) str[i]); i++)
+			;
+	}
+	if (i < len && (str[i] == 'e' || str[i] == 'E'))
+	{
+		i++;
+		if (i < len && (str[i] == '+' || str[i] == '-'))
+			i++;
+		if (i >= len || !isdigit((UCHAR) str[i]))
+			return FALSE;
+		for (; i < len && isdigit((UCHAR) str[i]); i++)
+			;
+	}
+	for (; i < len && isspace((UCHAR) str[i]); i++)
+		;
+
+	return i == len;
+}
+
 static double get_double_value(const char *str)
 {
 	if (stricmp(str, NAN_STRING) == 0)
@@ -2285,8 +2323,13 @@ enum {
 	, VST_NO_FOLD		/* the statement cannot fold */
 };
 
+/*
+ * ccsc is the client encoding that the scan follows. A caller that also
+ * builds a query reads it once and passes the same value to
+ * QB_initialize(), so that the scan and the escaping of values agree.
+ */
 static void
-QP_initialize(QueryParse *q, const StatementClass *stmt)
+QP_initialize(QueryParse *q, const StatementClass *stmt, int ccsc)
 {
 	q->statement = stmt->statement;
 	q->statement_type = stmt->statement_type;
@@ -2308,7 +2351,7 @@ QP_initialize(QueryParse *q, const StatementClass *stmt)
 	q->values_state = VST_BEFORE_VALUES;
 	q->values_tuple_pos = -1;
 	q->values_tuple_end = -1;
-	make_encoded_str(&q->encstr, SC_get_conn(stmt), q->statement);
+	encoded_str_constr(&q->encstr, ccsc, q->statement);
 }
 
 enum {
@@ -2380,6 +2423,18 @@ typedef struct _QueryBuild {
 	Int2	brace_level;
 	Int2	nest_level;	/* depth of nested {fn ...( )} being converted */
 	char	parenthesize_the_first;
+	/*
+	 * The position in query_statement of the last ',' or '(' that was
+	 * read outside of quotes and comments, as long as only white space
+	 * and comments follow it. Otherwise -1.
+	 */
+	ssize_t	sep_pos;
+	/*
+	 * TRUE after an output parameter that is left out directly after the
+	 * '(' at sep_pos. The ',' that follows the parameter, with only white
+	 * space and comments in between, is then written as a blank.
+	 */
+	BOOL	drop_comma;
 	APDFields *apdopts;
 	IPDFields *ipdopts;
 	PutDataInfo *pdata;
@@ -2403,7 +2458,8 @@ typedef struct _QueryBuild {
  */
 #define MAX_ESCAPE_NEST_LEVEL	64
 static ssize_t
-QB_initialize(QueryBuild *qb, size_t size, StatementClass *stmt, ResolveParamMode param_mode)
+QB_initialize(QueryBuild *qb, size_t size, StatementClass *stmt,
+			  ResolveParamMode param_mode, int ccsc)
 {
 	size_t	newsize = 0;
 
@@ -2422,6 +2478,8 @@ QB_initialize(QueryBuild *qb, size_t size, StatementClass *stmt, ResolveParamMod
 	qb->brace_level = 0;
 	qb->nest_level = 0;
 	qb->parenthesize_the_first = FALSE;
+	qb->sep_pos = -1;
+	qb->drop_comma = FALSE;
 
 	/* Copy options from statement */
 	qb->apdopts = SC_get_APDF(stmt);
@@ -2440,7 +2498,7 @@ QB_initialize(QueryBuild *qb, size_t size, StatementClass *stmt, ResolveParamMod
 	/* Copy options from connection */
 	if (qb->conn->connInfo.lf_conversion)
 		qb->flags |= FLGB_CONVERT_LF;
-	qb->ccsc = qb->conn->ccsc;
+	qb->ccsc = ccsc;
 	if (CC_get_escape(qb->conn) &&
 	    CC_can_write_literal_extension(qb->conn))
 		qb->flags |= FLGB_LITERAL_EXTENSION;
@@ -2482,6 +2540,8 @@ QB_initialize_copy(QueryBuild *qb_to, const QueryBuild *qb_from, UInt4 size)
 	qb_to->query_statement[0] = '\0';
 	qb_to->str_alsize = size;
 	qb_to->npos = 0;
+	qb_to->sep_pos = -1;
+	qb_to->drop_comma = FALSE;
 
 	return size;
 }
@@ -2538,18 +2598,26 @@ extract_escape_body(const QueryParse *qp, const QueryBuild *qb, char *buf, char 
 	encoded_str	encstr;
 	char		escape_in_literal = '\0';
 	BOOL		in_literal = FALSE, in_escape = FALSE;
+	size_t		contlen = 0;
 
 	encoded_str_constr(&encstr, qb->ccsc, F_OldPtr(qp));
 	while ((tchar = encoded_nextchar(&encstr)) != '\0')
 	{
-		if (in_escape)
+		if (contlen > 0)	/* up to the quote the literal goes on at */
+			contlen--;
+		else if (in_escape)
 			in_escape = FALSE;
 		else if (MBCS_NON_ASCII(encstr))
 			;
 		else if (in_literal)
 		{
 			if (tchar == LITERAL_QUOTE)
-				in_literal = FALSE;
+			{
+				contlen = literalContinues(
+					(const char *) ENCODE_PTR(encstr), encstr.ccsc);
+				if (0 == contlen)
+					in_literal = FALSE;
+			}
 			else if (tchar == escape_in_literal)
 				in_escape = TRUE;
 		}
@@ -3093,13 +3161,16 @@ prepareParametersNoDesc(StatementClass *stmt, BOOL fake_params, BOOL param_cast)
 	ProcessedStmt *last_pstmt;
 	QueryParse	query_org, *qp;
 	QueryBuild	query_crt, *qb;
+	int		ccsc;
 
 MYLOG(DETAIL_LOG_LEVEL, "entering\n");
+	ccsc = CC_get_client_encoding_code(conn);
 	qp = &query_org;
-	QP_initialize(qp, stmt);
+	QP_initialize(qp, stmt, ccsc);
 	qb = &query_crt;
 	if (QB_initialize(qb, qp->stmt_len, stmt,
-					  fake_params ? RPM_FAKE_PARAMS : RPM_BUILDING_PREPARE_STATEMENT) < 0)
+					  fake_params ? RPM_FAKE_PARAMS :
+					  RPM_BUILDING_PREPARE_STATEMENT, ccsc) < 0)
 	{
 		SC_set_errornumber(stmt, STMT_NO_MEMORY_ERROR);
 		return SQL_ERROR;
@@ -3290,6 +3361,7 @@ copy_statement_with_parameters(StatementClass *stmt, BOOL buildPrepareStatement)
 	RETCODE		retval;
 	QueryParse	query_org, *qp;
 	QueryBuild	query_crt, *qb;
+	int		ccsc;
 
 	char	   *new_statement;
 
@@ -3312,8 +3384,9 @@ MYLOG(DETAIL_LOG_LEVEL, "entering prepared=%d\n", stmt->prepared);
 	stmt->values_tuple_pos = -1;
 	stmt->values_tuple_end = -1;
 
+	ccsc = CC_get_client_encoding_code(conn);
 	qp = &query_org;
-	QP_initialize(qp, stmt);
+	QP_initialize(qp, stmt, ccsc);
 
 	if (stmt->statement_type != STMT_TYPE_SELECT)
 	{
@@ -3428,7 +3501,8 @@ MYLOG(DETAIL_LOG_LEVEL, "type=" FORMAT_UINTEGER " concur=" FORMAT_UINTEGER "\n",
 	}
 
 	/* Otherwise... */
-	if (QB_initialize(qb, qp->stmt_len, stmt, RPM_REPLACE_PARAMS) < 0)
+	if (QB_initialize(qb, qp->stmt_len, stmt, RPM_REPLACE_PARAMS,
+					  ccsc) < 0)
 	{
 		retval = SQL_ERROR;
 		goto cleanup;
@@ -3454,9 +3528,41 @@ MYLOG(DETAIL_LOG_LEVEL, "type=" FORMAT_UINTEGER " concur=" FORMAT_UINTEGER "\n",
 		}
 		if (SC_is_fetchcursor(stmt))
 		{
-			snprintfcat(new_statement, qb->str_alsize,
+			encoded_str	encstr;
+			const char *p;
+
+			/*
+			 * A name that ends inside a multibyte character makes the
+			 * closing double quote part of that character, and the
+			 * statement appended after it becomes part of the name.
+			 * PGAPI_SetCursorName() checks the name in the encoding the
+			 * session had then, which may differ from ccsc.
+			 */
+			encoded_str_constr(&encstr, ccsc, SC_cursor_name(stmt));
+			for (p = SC_cursor_name(stmt); *p; p++)
+				encoded_nextchar(&encstr);
+			if (ENCODE_STATUS(encstr) > 1)
+			{
+				SC_set_error(stmt, STMT_INVALID_CURSOR_NAME,
+					"Cursor name ends with an incomplete multibyte character",
+					func);
+				QB_Destructor(qb);
+				return SQL_ERROR;
+			}
+			/*
+			 * The statement is appended after this. Never let it follow
+			 * a cursor name that was cut before its closing quote.
+			 */
+			if (snprintfcat(new_statement, qb->str_alsize,
 				"declare \"%s\"%s cursor%s for ",
-				SC_cursor_name(stmt), opt_scroll, opt_hold);
+				SC_cursor_name(stmt), opt_scroll, opt_hold) >=
+				(int) qb->str_alsize)
+			{
+				SC_set_error(stmt, STMT_INVALID_CURSOR_NAME,
+							 "Cursor name is too long", func);
+				QB_Destructor(qb);
+				return SQL_ERROR;
+			}
 			qb->npos = strlen(new_statement);
 			qp->flags |= FLGP_USING_CURSOR;
 			qp->declare_pos = qb->npos;
@@ -3665,6 +3771,63 @@ isEscapeStringStart(const char *str, size_t pos)
 	return TRUE;
 }
 
+/*
+ *	Return the offset from str of the quote at which a string constant goes
+ *	on when the quote at str seems to end it, or 0 when it ends there.
+ *	As in the server's lexer, the constant goes on at a doubled quote, and
+ *	at a quote that follows only white space with a newline in it, where a
+ *	-- comment counts as white space. It goes on as the kind it began as:
+ *	an E'...' keeps its backslash escapes, so a scanner must not take the
+ *	second quote for the start of a new constant.
+ *	ccsc is the encoding the caller scans str in. A comment is read in it,
+ *	because the server takes a newline after a lead byte as the second
+ *	byte of that character, and the comment goes on past it.
+ */
+size_t
+literalContinues(const char *str, int ccsc)
+{
+	encoded_str	encstr;
+	int		tchar;
+	BOOL	newline = FALSE, in_comment = FALSE;
+
+	if (LITERAL_QUOTE == str[1])
+		return 1;
+	encoded_str_constr(&encstr, ccsc, str + 1);
+	for (tchar = encoded_nextchar(&encstr); tchar;
+		 tchar = encoded_nextchar(&encstr))
+	{
+		if (in_comment)
+		{
+			/* a comment ends at a newline that is a character itself */
+			if (!MBCS_NON_ASCII(encstr) &&
+				(PG_LINEFEED == tchar || PG_CARRIAGE_RETURN == tchar))
+			{
+				in_comment = FALSE;
+				newline = TRUE;
+			}
+			continue;
+		}
+		if ('-' == tchar && '-' == ENCODE_PTR(encstr)[1])
+		{
+			in_comment = TRUE;
+			encoded_nextchar(&encstr);
+			continue;
+		}
+		if (PG_LINEFEED == tchar || PG_CARRIAGE_RETURN == tchar)
+			newline = TRUE;
+		/*
+		 * The server's white space, whatever isspace() says in this
+		 * locale. \v is white space since PostgreSQL 17; an older server
+		 * refuses it here with a syntax error.
+		 */
+		else if (' ' != tchar && '\t' != tchar && '\f' != tchar &&
+				 '\v' != tchar)
+			break;
+	}
+	return (newline && LITERAL_QUOTE == tchar) ?
+		(size_t) ((const char *) ENCODE_PTR(encstr) - str) : 0;
+}
+
 int
 findIdentifier(const UCHAR *str, int ccsc, const UCHAR **next_token)
 {
@@ -3789,15 +3952,16 @@ static pgNAME lower_or_remove_dquote(pgNAME nm, const UCHAR *src, int srclen, in
 	 CC_cannot_fold_identifier(conn, (const char *) (src), len))
 
 /*
- * Every part of the name must be folded the way the server folds it.
- * If one part can't be, table and schema are both left unresolved, since
- * a table name without its schema resolves in the current schema.
+ * Every part of the name must be read, and folded the way the server folds
+ * it. If one part can't be, table and schema are both left unresolved, since
+ * a table name without its schema resolves in the current schema, and the
+ * leading parts of a name that isn't read to its end name another table.
  */
 int
 eatTableIdentifiers(const UCHAR *str, const ConnectionClass *conn, pgNAME *table, pgNAME *schema)
 {
 	int	len, rv;
-	int	ccsc = conn->ccsc;
+	int	ccsc = CC_get_client_encoding_code(conn);
 	BOOL	unresolved = FALSE;
 	const UCHAR *next_token;
 	const UCHAR *tstr = str;
@@ -3818,6 +3982,7 @@ eatTableIdentifiers(const UCHAR *str, const ConnectionClass *conn, pgNAME *table
 	tstr = next_token + 1;
 	if ((len = findIdentifier(tstr, ccsc, &next_token)) <= 0)
 	{
+		unresolved = TRUE;
 		rv = -1;
 		goto done;
 	}
@@ -3837,6 +4002,7 @@ eatTableIdentifiers(const UCHAR *str, const ConnectionClass *conn, pgNAME *table
 	tstr = next_token + 1;
 	if ((len = findIdentifier(tstr, ccsc, &next_token)) <= 0)
 	{
+		unresolved = TRUE;
 		rv = -1;
 		goto done;
 	}
@@ -3850,6 +4016,13 @@ eatTableIdentifiers(const UCHAR *str, const ConnectionClass *conn, pgNAME *table
 	}
 	rv = (int) (next_token - str); /* catalog.schema.table */
 done:
+	/*
+	 * A keyword or a parenthesis follows the name of the table. Behind
+	 * anything else (a dot after white space, a comment, the & of U&"..")
+	 * the name may go on.
+	 */
+	if (next_token && '(' != *next_token && !isalpha(*next_token))
+		unresolved = TRUE;
 	if (unresolved)
 	{
 		if (table)
@@ -3858,6 +4031,35 @@ done:
 			NULL_THE_NAME(*schema);
 	}
 	return rv;
+}
+
+/*
+ * TRUE if def is exactly nextval('name'::regclass), the way the server
+ * prints the default of a serial column. The @@IDENTITY rewrite runs the
+ * default with currval in place of nextval, so any other default would be
+ * SQL that the owner of the table wrote, run as the application. A
+ * backslash is refused because with standard_conforming_strings off it
+ * escapes the next quote.
+ */
+static BOOL
+is_nextval_of_literal(const char *def)
+{
+	const char *p;
+
+	if (strncmp(def, "nextval('", 9) != 0)
+		return FALSE;
+	for (p = def + 9; *p; p++)
+	{
+		if ('\\' == *p)
+			return FALSE;
+		if (LITERAL_QUOTE == *p)
+		{
+			if (LITERAL_QUOTE != p[1])
+				break;
+			p++;
+		}
+	}
+	return strcmp(p, "'::regclass)") == 0;
 }
 
 static void token_start(QueryParse *qp, char oldchar)
@@ -3974,6 +4176,11 @@ static int PT_token_continue(ParseToken *pt, char oldchar)
  *	Only characters of the statement text arrive here, so a parenthesis in
  *	a parameter value or in the expansion of an ODBC escape cannot move
  *	paren_level.
+ *
+ *	The arguments of an {fn ...( )} escape are scanned into a buffer of
+ *	their own (qb->nest_level > 0), where qb->npos is not a position in the
+ *	statement. A statement that can fold has neither parenthesis of its
+ *	tuple there, so one that is found there refuses the fold.
  */
 static void
 track_values_tuple(QueryParse *qp, const QueryBuild *qb,
@@ -3990,14 +4197,29 @@ track_values_tuple(QueryParse *qp, const QueryBuild *qb,
 	    stricmp(pt->finished_token, "values") == 0)
 		qp->values_state = VST_AFTER_VALUES;
 
+	/*
+	 * The VALUES that starts a tuple has its '(' next. With other text
+	 * behind it, it is DEFAULT VALUES or a name, and a '(' further on is
+	 * not the start of a VALUES tuple.
+	 */
+	if (VST_AFTER_VALUES == qp->values_state &&
+	    '(' != oldchar &&
+	    IS_NOT_SPACE(oldchar))
+		qp->values_state = VST_NO_FOLD;
+
 	switch (oldchar)
 	{
 		case '(':
 			if (VST_AFTER_VALUES == qp->values_state &&
 			    0 == qp->paren_level)
 			{
-				qp->values_tuple_pos = qb->npos;
-				qp->values_state = VST_IN_TUPLE;
+				if (qb->nest_level > 0)
+					qp->values_state = VST_NO_FOLD;
+				else
+				{
+					qp->values_tuple_pos = qb->npos;
+					qp->values_state = VST_IN_TUPLE;
+				}
 			}
 			qp->paren_level++;
 			break;
@@ -4006,8 +4228,13 @@ track_values_tuple(QueryParse *qp, const QueryBuild *qb,
 			if (VST_IN_TUPLE == qp->values_state &&
 			    0 == qp->paren_level)
 			{
-				qp->values_tuple_end = qb->npos + 1;
-				qp->values_state = VST_TUPLE_DONE;
+				if (qb->nest_level > 0)
+					qp->values_state = VST_NO_FOLD;
+				else
+				{
+					qp->values_tuple_end = qb->npos + 1;
+					qp->values_state = VST_TUPLE_DONE;
+				}
 			}
 			break;
 		default:
@@ -4107,6 +4334,8 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 		QP_exit(qp, QP_IN_ESCAPE);
 		if (QP_in_idle_status(qp))
 		{
+			qb->sep_pos = -1;
+			qb->drop_comma = FALSE;
 			PT_token_restart(pt, oldchar); /* placed before QP_enter() */
 			QP_enter(qp, QP_IN_IDENT_KEYWORD);	/* identifier */
 		}
@@ -4159,7 +4388,22 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 	}
 	else if (QP_is_in(qp, QP_IN_LITERAL)) /* quote check */
 	{
-		if (oldchar == LITERAL_QUOTE)
+		size_t	contlen;
+
+		if (oldchar == LITERAL_QUOTE &&
+		    (contlen = literalContinues(F_OldPtr(qp),
+									   qp->encstr.ccsc)) > 0)
+		{
+			/*
+			 * The same literal goes on, with the same escape_in_literal.
+			 * Copy it up to the quote at which it goes on; that quote
+			 * is appended below.
+			 */
+			PT_token_continue(pt, oldchar);
+			CVT_APPEND_DATA(qb, F_OldPtr(qp), contlen);
+			qp->opos += contlen;
+		}
+		else if (oldchar == LITERAL_QUOTE)
 		{
 			PT_token_finish(pt, oldchar); /* placed before QP_exit() */
 			QP_exit(qp, QP_IN_LITERAL);
@@ -4228,6 +4472,22 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 	 * From here we are guaranteed to be in neither a literal_escape,
 	 * a LITREAL_QUOTE nor an IDENTIFIER_QUOTE.
 	 */
+	/*
+	 * Only white space and comments may lie between a parameter marker
+	 * and the separator in front of it (see sep_pos), or between a
+	 * parameter that is left out and the ',' after it (see drop_comma).
+	 */
+	if (IS_NOT_SPACE(oldchar) && '?' != oldchar &&
+	    !('/' == oldchar && '*' == F_OldPtr(qp)[1]) &&
+	    !('-' == oldchar && '-' == F_OldPtr(qp)[1]))
+	{
+		/* the ',' that drop_comma blanks leaves sep_pos at the '(' */
+		if (',' != oldchar || !qb->drop_comma)
+		{
+			qb->sep_pos = -1;
+			qb->drop_comma = FALSE;
+		}
+	}
 	/* Squeeze carriage-return/linefeed pairs to linefeed only */
 	if (lf_conv &&
 		 PG_CARRIAGE_RETURN == oldchar &&
@@ -4242,6 +4502,12 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 	if (oldchar == ODBC_ESCAPE_START)
 	{
 		PT_token_finish(pt, 0);
+		/*
+		 * The escape is statement text, so track_values_tuple() must see
+		 * it: an escape between VALUES and its '(', or after the tuple,
+		 * keeps the rows from folding.
+		 */
+		track_values_tuple(qp, qb, pt, oldchar);
 		if (SQL_ERROR == convert_escape(qp, qb))
 		{
 			if (0 == qb->errornumber)
@@ -4306,11 +4572,24 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 				if (converted)
 				{
 					const char *column_def = (const char *) QR_get_value_backend_text(coli->result, i, COLUMNS_COLUMN_DEF);
+					/*
+					 * The rewrite qualifies its function and type names,
+					 * so that with pg_catalog after another schema on the
+					 * search path, a function or type of that schema is
+					 * not taken in their place. The driver's other queries
+					 * do not guard against such a search path.
+					 */
 					if (NULL != column_def &&
-					    strncmp(column_def, "nextval", 7) == 0)
+					    is_nextval_of_literal(column_def))
 					{
-						CVT_APPEND_STR(qb, "curr");
-						CVT_APPEND_STR(qb, column_def + 4);
+						/* the literal of nextval('name'::regclass) */
+						CVT_APPEND_STR(qb, "pg_catalog.currval(");
+						CVT_APPEND_DATA(qb,
+							column_def + sizeof("nextval(") - 1,
+							strlen(column_def) -
+							(sizeof("nextval(") - 1) -
+							(sizeof("::regclass)") - 1));
+						CVT_APPEND_STR(qb, "::pg_catalog.regclass)");
 					}
 					else
 					{
@@ -4337,7 +4616,8 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 							 * server), so never hand its result to
 							 * CVT_APPEND_STR() unchecked.
 							 */
-							CVT_APPEND_STR(qb, "currval(pg_get_serial_sequence(");
+							CVT_APPEND_STR(qb, "pg_catalog.currval("
+								"pg_catalog.pg_get_serial_sequence(");
 							CVT_APPEND_STR(qb, CC_literal_prefix(conn));
 							CVT_APPEND_STR(qb, "'");
 							if (NAME_IS_VALID(conn->schemaIns))
@@ -4353,7 +4633,7 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 							CVT_APPEND_STR(qb, "'");
 							if (NULL != (escaped = identifierEscape((const SQLCHAR *) column_name, SQL_NTS, conn, relcnv, sizeof(relcnv), FALSE)))
 								CVT_APPEND_STR(qb, escaped);
-							CVT_APPEND_STR(qb, "')::regclass)");
+							CVT_APPEND_STR(qb, "')::pg_catalog.regclass)");
 						}
 					}
 				}
@@ -4582,7 +4862,21 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 		}
 
 		track_values_tuple(qp, qb, pt, oldchar);
-		CVT_APPEND_CHAR(qb, oldchar);
+		if (',' == oldchar && qb->drop_comma)
+		{
+			/*
+			 * sep_pos stays at the '(': only white space and comments
+			 * follow it.
+			 */
+			qb->drop_comma = FALSE;
+			CVT_APPEND_CHAR(qb, ' ');
+		}
+		else
+		{
+			if (',' == oldchar || '(' == oldchar)
+				qb->sep_pos = qb->npos;
+			CVT_APPEND_CHAR(qb, oldchar);
+		}
 		if (comment_opened)
 		{
 			/*
@@ -4611,6 +4905,11 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 
 	if (SQL_SUCCESS_WITH_INFO == retval) /* means discarding output parameter */
 	{
+	}
+	else
+	{
+		qb->sep_pos = -1;
+		qb->drop_comma = FALSE;
 	}
 	retval = SQL_SUCCESS;
 cleanup:
@@ -4666,7 +4965,8 @@ build_libpq_bind_params(StatementClass *stmt,
 		return FALSE;
 	}
 
-	if (QB_initialize(&qb, MIN_ALC_SIZE, stmt, RPM_BUILDING_BIND_REQUEST) < 0)
+	if (QB_initialize(&qb, MIN_ALC_SIZE, stmt, RPM_BUILDING_BIND_REQUEST,
+					  CC_get_client_encoding_code(conn)) < 0)
 		return FALSE;
 
 	if (num_params > 0)
@@ -5197,23 +5497,35 @@ MYLOG(DETAIL_LOG_LEVEL, "ipara=%p paramName=%s paramType=%d %d proc_return=%d\n"
 		}
 		if (outputDiscard)
 		{
-			ssize_t			npos = 0;
+			/*
+			 * The separator in front of the parameter goes with it. Use
+			 * the one that the scan of the statement found: a backward
+			 * search of the built text would also stop at a ',' or '('
+			 * that ends a comment.
+			 */
+			ssize_t			npos = qb->sep_pos;
 
-			for (npos = qb->npos - 1; npos >= 0 && isspace((unsigned char) qb->query_statement[npos]) ; npos--) ;
 			if (npos >= 0)
 			{
 				switch (qb->query_statement[npos])
 				{
 					case ',':
-						qb->npos = npos;
-						qb->query_statement[npos] = '\0';
+						/*
+						 * Blank it rather than cut the text off here: a
+						 * comment may follow it, and without the newline
+						 * that ends a line comment, whatever is appended
+						 * next would be commented out.
+						 */
+						qb->query_statement[npos] = ' ';
+						qb->sep_pos = -1;
 						break;
 					case '(':
-						if (!qp)
-							break;
-						for (npos = qp->opos + 1; isspace((unsigned char) qp->statement[npos]); npos++) ;
-						if (qp->statement[npos] == ',')
-							qp->opos = npos;
+						/*
+						 * The ',' after the parameter goes with it. The
+						 * scan blanks it when it reads it, past any
+						 * comments that come first.
+						 */
+						qb->drop_comma = TRUE;
 						break;
 				}
 			}
@@ -6500,9 +6812,12 @@ convert_escape(QueryParse *qp, QueryBuild *qb)
 		SQLLEN	param_pos[16][2];
 		BOOL	cvt_func = FALSE;
 		size_t	declare_pos;
+		const char *funcname;
+		size_t	funcnamelen;
 
 		/* Separate off the func name, skipping leading and trailing whitespace */
 		i = 0;
+		funcname = F_OldPtr(qp);
 		while ((ucv = F_OldChar(qp)) != '\0' && ucv != '(' &&
 			   (IS_NOT_SPACE(ucv)))
 		{
@@ -6511,6 +6826,13 @@ convert_escape(QueryParse *qp, QueryBuild *qb)
 			F_OldNext(qp);
 		}
 		key[i] = '\0';
+		/*
+		 * key is used only to look the name up, and holds no more than
+		 * the beginning of a name that doesn't fit in it. A name that is
+		 * passed on to the server is copied from the statement as it is,
+		 * because its beginning could be the name of another object.
+		 */
+		funcnamelen = F_OldPtr(qp) - funcname;
 		while ((ucv = F_OldChar(qp)) != '\0' && isspace(ucv))
 			F_OldNext(qp);
 
@@ -6520,7 +6842,7 @@ convert_escape(QueryParse *qp, QueryBuild *qb)
 		 */
 		if (F_OldChar(qp) != '(')
 		{
-			CVT_APPEND_STR(qb, key);
+			CVT_APPEND_DATA(qb, funcname, funcnamelen);
 			goto cleanup;
 		}
 
@@ -6624,11 +6946,17 @@ convert_escape(QueryParse *qp, QueryBuild *qb)
 				}
 				for (pptr = nqb.query_statement + from; *pptr && isspace((unsigned char) *pptr); pptr++)
 					;
+				/*
+				 * Only a numeric literal is put between quotes. Its first
+				 * character doesn't tell: the argument was converted
+				 * already and can be an expression that holds quotes of
+				 * its own, e.g. those of a parameter value in "-?", which
+				 * would end the quote added here.
+				 */
 				if (LITERAL_QUOTE == *pptr)
 					;
-				else if ('-' == *pptr)
-					add_quote = TRUE;
-				else if (isdigit((unsigned char) *pptr))
+				else if (valid_numeric_literal(pptr,
+							nqb.query_statement + to + 1 - pptr))
 					add_quote = TRUE;
 				else
 					add_cast = TRUE;
@@ -6715,7 +7043,7 @@ MYLOG(0, FORMAT_LEN "-" FORMAT_LEN " SQLtype=%s SQL_BIT=%d\n", to, from, sqltype
 		}
 		else if (mapExpr == NULL)
 		{
-			CVT_APPEND_STR(qb, key);
+			CVT_APPEND_DATA(qb, funcname, funcnamelen);
 			CVT_APPEND_DATA(qb, nqb.query_statement, nqb.npos);
 		}
 		else
@@ -7013,6 +7341,19 @@ convert_special_chars(QueryBuild *qb, const char *si, size_t used)
 	if (!enlarge_query_statement(qb, qb->npos + 1))
 		return FALSE;
 
+	/*
+	 * The driver doubles a backslash for the server, but not a character
+	 * that only the server's conversion turns into one.
+	 */
+	if (double_special && 0 != escape_in_literal &&
+		CC_has_backslash_character(qb->conn, ccsc, si, max))
+	{
+		qb->errormsg = "The parameter value has a character that the "
+			"server converts to a backslash";
+		qb->errornumber = STMT_EXEC_ERROR;
+		return FALSE;
+	}
+
 	encoded_str_constr(&encstr, ccsc, si);
 	for (i = 0; i < max && si[i]; i++)
 	{
@@ -7048,6 +7389,19 @@ convert_special_chars(QueryBuild *qb, const char *si, size_t used)
 	}
 
 	qb->query_statement[qb->npos] = '\0';
+
+	/*
+	 * A value that ends inside a multibyte character can't go into a
+	 * literal: the server may take the closing quote as the rest of the
+	 * character (it does for BIG5) and read on into the statement.
+	 */
+	if (double_special && ENCODE_STATUS(encstr) > 1)
+	{
+		qb->errormsg = "The parameter value ends with an incomplete "
+			"multibyte character";
+		qb->errornumber = STMT_EXEC_ERROR;
+		return FALSE;
+	}
 
 	return TRUE;
 }

@@ -1163,8 +1163,14 @@ QR_next_tuple(QResultClass *self, StatementClass *stmt)
 	TupleField *the_tuples = self->backend_tuples;
 	QResultClass	*res;
 
-	/* QR_set_command() dups this string so doesn't need static */
-	char		fetch[128];
+	/*
+	 * QR_set_command() dups this string so doesn't need static.
+	 * The cursor can be a refcursor, whose name SC_execute() keeps when
+	 * "fetch <Fetch> in "<name>"" fits REFCURSOR_FETCH_LEN bytes. The
+	 * count there has at least one digit, and fetch_size has up to 11
+	 * characters, so 10 bytes more hold every FETCH built here.
+	 */
+	char		fetch[REFCURSOR_FETCH_LEN + 10];
 	QueryInfo	qi;
 	ConnectionClass	*conn;
 	ConnInfo   *ci;
@@ -1204,8 +1210,12 @@ MYLOG(DETAIL_LOG_LEVEL, "in total_read=" FORMAT_ULEN " cursT=" FORMAT_LEN " curr
 				if (movement > (UInt4)(self->cursTuple + 1))
 					movement = self->cursTuple + 1;
 			}
-			else
-				self->cache_size = req_size;
+			/*
+			 * cache_size must not exceed what enlargeKeyCache() has
+			 * allocated, because SC_pos_newload() takes it as the bound of
+			 * the keyset. The move may fail, so cache_size is set only
+			 * after it succeeds, just before the cache is enlarged.
+			 */
 MYLOG(DETAIL_LOG_LEVEL, "cache=" FORMAT_ULEN " rowset=%d movement=" FORMAT_ULEN "\n", self->cache_size, req_size, movement);
 			SPRINTF_FIXED(movecmd,
 					 "move backward " FORMAT_ULEN " in \"%s\"",

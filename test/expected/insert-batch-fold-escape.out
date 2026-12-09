@@ -1,0 +1,19 @@
+connected
+Result set:
+1	reading
+1	reading
+Result set:
+accounts is intact
+
+executing "INSERT INTO archive (values) VALUES {fn CURDATE(?)}" for 2 rows
+failed
+42601=ERROR: syntax error at or near "current_date";
+Error while executing the query
+
+executing "INSERT INTO archive (values) VALUES (?) {fn NOW()}" for 2 rows
+failed
+42601=ERROR: syntax error at or near "NOW";
+Error while executing the query
+Result set:
+2
+disconnecting

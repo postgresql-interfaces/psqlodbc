@@ -1,0 +1,38 @@
+connected
+SELECT ARRAY[a, b] AS ab, c, d FROM parse_array_tab
+column 3: d -> d1
+SELECT ARRAY[a, b, c] AS abc, id, a, b FROM parse_array_tab
+column 4: b -> b1
+SELECT ARRAY[ARRAY[a, b], ARRAY[c, d]], (ARRAY[b, c])[1], a FROM parse_array_tab
+column 3: a -> a1
+SELECT (ARRAY[a, b])[2], ARRAY[coalesce(a, b), d], c FROM parse_array_tab
+column 3: c -> c1
+SELECT id, b FROM parse_array_tab x(id, b, a, c, d)
+column 2: a1 -> b2
+SQLSetPos failed
+HYC00=Only SQL_POSITION/REFRESH is supported for PGAPI_SetPos
+Querying the table again
+Result set:
+1	a1	b1	c1	d1
+disconnecting
+connected
+SELECT ARRAY[a, b] AS ab, n, u FROM parse_array_desc
+Result set metadata:
+ab: VARCHAR(255) digits: 0, nullable
+n: SMALLINT(5) digits: 0, nullable
+u: GUID(37) digits: 0, nullable
+SELECT n, ARRAY[a, b, a], u FROM parse_array_desc
+Result set metadata:
+n: SMALLINT(5) digits: 0, nullable
+array: VARCHAR(255) digits: 0, nullable
+u: GUID(37) digits: 0, nullable
+SELECT (ARRAY[a, b])[1] AS a1, n, u FROM parse_array_desc
+Result set metadata:
+a1: LONGVARCHAR(8190) digits: 0, nullable
+n: SMALLINT(5) digits: 0, nullable
+u: GUID(37) digits: 0, nullable
+SELECT n, u FROM parse_array_desc x(n, b, u, a)
+Result set metadata:
+n: LONGVARCHAR(8190) digits: 0, nullable
+u: SMALLINT(5) digits: 0, nullable
+disconnecting

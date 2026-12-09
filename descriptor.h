@@ -11,18 +11,6 @@
 
 #include "psqlodbc.h"
 
-typedef struct InheritanceClass
-{
-	UInt4	allocated;
-	UInt4	count;
-	OID	cur_tableoid;
-	pgNAME	cur_fullTable;
-	struct {
-		OID	tableoid;
-		pgNAME	fullTable;
-	} inf[1];
-} InheritanceClass;
-
 enum {
 	TI_UPDATABLE	=	1L
 	,TI_HASOIDS_CHECKED	=	(1L << 1)
@@ -40,7 +28,6 @@ typedef struct
 	pgNAME		bestitem;
 	pgNAME		bestqual;
 	UInt4		flags;
-	InheritanceClass	*ih;
 } TABLE_INFO;
 #define	TI_set_updatable(ti)	(ti->flags |= TI_UPDATABLE)
 #define	TI_is_updatable(ti)	(0 != (ti->flags & TI_UPDATABLE))
@@ -56,10 +43,6 @@ typedef struct
 void	TI_Constructor(TABLE_INFO *, const ConnectionClass *);
 void	TI_Destructor(TABLE_INFO **, int);
 void    TI_ClearObject(TABLE_INFO *ti);
-void	TI_Create_IH(TABLE_INFO *ti);
-void	TI_Destroy_IH(TABLE_INFO *ti);
-const pgNAME	TI_From_IH(TABLE_INFO *ti, OID tableoid);
-const pgNAME	TI_Ins_IH(TABLE_INFO *ti, OID tableoid, const char *fullName);
 
 enum {
 	FIELD_INITIALIZED 	= 0
@@ -81,7 +64,12 @@ typedef struct
 	char		nullable;
 	char		auto_increment;
 	char		func;
-	char		columnkey;
+	/*
+	 * -1 until SC_set_SS_columnkey() has run, then TRUE or FALSE. A plain
+	 * char is unsigned on some platforms, Linux on ARM among them, and
+	 * cannot hold -1.
+	 */
+	signed char	columnkey;
 	int		column_size; /* precision in 2.x */
 	int		decimal_digits; /* scale in 2.x */
 	int		display_size;

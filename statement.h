@@ -178,6 +178,12 @@ typedef enum {
 
 #define	PG_NUM_NORMAL_KEYS	2
 
+/*
+ * Size of the buffer that SC_execute() builds the first FETCH of a
+ * refcursor in. It keeps a refcursor name only when that FETCH fits.
+ */
+#define	REFCURSOR_FETCH_LEN	128
+
 typedef	RETCODE	(*NeedDataCallfunc)(RETCODE, void *);
 typedef	struct
 {

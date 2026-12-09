@@ -3,3 +3,16 @@ unclosed: rejected
 08001=Connection string parse error
 unclosed after escaped brace: rejected
 08001=Connection string parse error
+closed last value: connected, application_name=[kept]
+unclosed last value: rejected
+08001=Connection string parse error
+unclosed last value after escaped brace: rejected
+08001=Connection string parse error
+text after the closing brace of the last value: rejected
+08001=Connection string parse error
+blank after the closing brace of the last value: rejected
+08001=Connection string parse error
+newline after the closing brace of the last value: rejected
+08001=Connection string parse error
+NUL in a braced value: rejected
+08001=Connection string parse error

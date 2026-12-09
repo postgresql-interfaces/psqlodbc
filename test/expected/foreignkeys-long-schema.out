@@ -1,0 +1,57 @@
+connected
+disconnecting
+connected
+disconnecting
+connected
+
+SQLForeignKeys of the foreign key table
+fk_child.parent_id in the schema asked for references fk_parent.id in the schema asked for
+1 rows
+
+SQLForeignKeys of the primary key table
+fk_child.parent_id in the schema asked for references fk_parent.id in the schema asked for
+1 rows
+
+SQLPrimaryKeys
+fk_parent in the schema asked for
+1 rows
+
+SQLStatistics
+fk_parent in the schema asked for
+1 rows
+
+SQLTables
+table: the longest name, in the schema asked for
+1 rows
+
+SQLColumns
+table: the longest name, in the schema asked for, column 4: the longest name
+1 rows
+
+With a schema name of 253 bytes
+
+SQLForeignKeys of the foreign key table
+0 rows
+
+SQLForeignKeys of the primary key table
+0 rows
+
+SQLStatistics
+0 rows
+
+With a schema name of 254 bytes
+
+SQLForeignKeys of the foreign key table
+failed
+HY090=The schema name is too long
+
+SQLForeignKeys of the primary key table
+failed
+HY090=The schema name is too long
+
+SQLStatistics
+failed
+HY090=The schema name is too long
+disconnecting
+connected
+disconnecting

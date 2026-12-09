@@ -1,0 +1,41 @@
+connected
+Updating note through a cursor with an empty literal column
+fetched: 1		new	pending
+Result set:
+1	approved	pending
+disconnecting
+connected
+SELECT id, '', serial_no, qty FROM parse_empty_lit_desc
+Result set metadata:
+id: INTEGER(10) digits: 0, nullable
+: VARCHAR(254) digits: 0, nullable
+serial_no: GUID(37) digits: 0, nullable
+qty: SMALLINT(5) digits: 0, nullable
+SELECT '', '', qty FROM parse_empty_lit_desc
+Result set metadata:
+: VARCHAR(254) digits: 0, nullable
+: VARCHAR(254) digits: 0, nullable
+qty: SMALLINT(5) digits: 0, nullable
+SELECT serial_no, qty, '' FROM parse_empty_lit_desc
+Result set metadata:
+serial_no: GUID(37) digits: 0, nullable
+qty: SMALLINT(5) digits: 0, nullable
+: VARCHAR(254) digits: 0, nullable
+SELECT id, '' AS label, qty FROM parse_empty_lit_desc
+Result set metadata:
+id: INTEGER(10) digits: 0, nullable
+label: VARCHAR(254) digits: 0, nullable
+qty: SMALLINT(5) digits: 0, nullable
+SELECT id, 'x', serial_no, qty FROM parse_empty_lit_desc
+Result set metadata:
+id: INTEGER(10) digits: 0, nullable
+: VARCHAR(1) digits: 0, nullable
+serial_no: GUID(37) digits: 0, nullable
+qty: SMALLINT(5) digits: 0, nullable
+SELECT id, $$$$, serial_no, qty FROM parse_empty_lit_desc
+Result set metadata:
+id: INTEGER(10) digits: 0, nullable
+: VARCHAR(254) digits: 0, nullable
+serial_no: GUID(37) digits: 0, nullable
+qty: SMALLINT(5) digits: 0, nullable
+disconnecting

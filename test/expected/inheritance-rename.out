@@ -1,0 +1,29 @@
+connected
+Updating row 1 through the cursor
+Renaming the child and creating a view with its old name
+Updating row 2 through the cursor
+Deleting row 3 through the cursor
+
+The table of the cursor
+Result set:
+inh_ren_child_old	1	c1 updated
+inh_ren_child_old	2	c2 updated
+
+The table under the view
+Result set:
+101	o1
+102	o2
+103	o3
+
+Replacing the table of the cursor from another session
+Updating row 1 through the cursor
+SQLSetPos UPDATE failed
+HY000=The table of the row was not found among the cursor's table and its descendants
+Deleting row 1 through the cursor
+SQLSetPos DELETE failed
+HY000=The table of the row was not found among the cursor's table and its descendants
+
+The new table
+Result set:
+1	new
+disconnecting

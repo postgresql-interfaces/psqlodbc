@@ -249,6 +249,16 @@ struct col_info
 	OID		table_oid;
 	int		table_info;
 	time_t		acc_time;
+	/*
+	 * TRUE once table_oid is not the OID that the names refer to in the
+	 * catalog, or the table has children that table_info does not record.
+	 * Lookups by name and by OID skip the entry, and getColumnsInfo()
+	 * reuses it once no statement holds it. The OID and names are kept: a
+	 * statement that holds the entry copies the OID into its TABLE_INFO,
+	 * and ti_quote() checks the table of a row against the children of
+	 * that OID only when it is not 0.
+	 */
+	BOOL		stale;
 };
 enum {
 	TBINFO_HASOIDS	 = 1L
@@ -321,10 +331,6 @@ struct ConnectionClass_
 	char		unicode;
 	char		result_uncommitted;
 	char		lo_is_domain;
-	char		current_schema_valid;	/* is current_schema valid? TRUE when
-						 * current_schema == NULL means it's
-						 * really NULL, while FALSE means it's
-						 * unknown */
 	unsigned char	on_commit_in_progress;
 	unsigned char	rollback_in_progress;	/* ProcessRollback() is walking the rollback logs */
 	/* for per statement rollback */
@@ -341,7 +347,6 @@ struct ConnectionClass_
 	Int2		mb_maxbyte_per_char;
 	SQLUINTEGER	isolation;		/* isolation level initially unknown */
 	SQLUINTEGER	server_isolation;	/* isolation at server initially unknown */
-	char		*current_schema;
 	StatementClass *unnamed_prepared_stmt;
 	Int2		max_identifier_length;
 	Int2		num_discardp;
@@ -448,7 +453,7 @@ void		CC_on_commit(ConnectionClass *conn);
 void		CC_on_abort(ConnectionClass *conn, unsigned int opt);
 void		CC_on_abort_partial(ConnectionClass *conn);
 void		ProcessRollback(ConnectionClass *conn, BOOL undo, BOOL partial);
-const char	*CC_get_current_schema(ConnectionClass *conn);
+char		*CC_get_current_schema(ConnectionClass *conn);
 int             CC_mark_a_object_to_discard(ConnectionClass *conn, int type, const char *plan);
 int             CC_discard_marked_objects(ConnectionClass *conn);
 UInt4		CC_get_name_serial(ConnectionClass *conn);
@@ -456,6 +461,9 @@ void		CC_abort_copy(ConnectionClass *self);
 
 int		CC_get_max_idlen(ConnectionClass *self);
 char	CC_get_escape(const ConnectionClass *self);
+int		CC_get_client_encoding_code(const ConnectionClass *self);
+BOOL	CC_has_backslash_character(const ConnectionClass *self, int ccsc,
+								   const char *str, size_t len);
 BOOL	CC_can_write_literal_extension(const ConnectionClass *self);
 const char *CC_literal_prefix(const ConnectionClass *self);
 char *		identifierEscape(const SQLCHAR *src, SQLLEN srclen, const ConnectionClass *conn, char *buf, size_t bufsize, BOOL double_quote);

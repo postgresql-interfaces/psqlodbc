@@ -270,17 +270,6 @@ PGAPI_FreeConnect(HDBC hdbc)
  *		IMPLEMENTATION CONNECTION CLASS
  */
 
-static void
-reset_current_schema(ConnectionClass *self)
-{
-	if (self->current_schema)
-	{
-		free(self->current_schema);
-		self->current_schema = NULL;
-	}
-	self->current_schema_valid = FALSE;
-}
-
 static ConnectionClass *
 CC_alloc(void)
 {
@@ -685,6 +674,87 @@ CC_send_client_encoding(ConnectionClass *self, const char * encoding)
 }
 
 /*
+ * Return the code of the encoding that the server reads the next query
+ * in, which is the one to scan and escape SQL text with. It is not
+ * always the one set at connection time (self->ccsc): SET, RESET,
+ * DISCARD ALL and set_config() change the session's client_encoding, and
+ * so do a rollback and the end of a function with a SET clause. The
+ * server reports each change, and libpq keeps the value it reported.
+ * Scanned in another encoding than the server's, a byte that is the
+ * second byte of a character on one side can be a backslash on the other,
+ * and the rest of a value leaves its literal.
+ */
+int
+CC_get_client_encoding_code(const ConnectionClass *self)
+{
+	const char *encoding;
+	int		code;
+	int		entered = 0;
+
+	/*
+	 * libpq frees and replaces an entry of its list of settings whenever
+	 * the server reports a new value, which any reply can carry. The
+	 * thread that reads the reply is in the connection's critical section,
+	 * while the callers of this function may hold only their statement's.
+	 * So enter it while the list and the value found in it are read.
+	 */
+	ENTER_INNER_CONN_CS((ConnectionClass *) self, entered);
+	encoding = self->pqconn ?
+		PQparameterStatus(self->pqconn, "client_encoding") : NULL;
+	/* not connected, or not reported */
+	code = encoding ? pg_CS_code(encoding) : self->ccsc;
+	LEAVE_INNER_CONN_CS(entered, (ConnectionClass *) self);
+	return code;
+}
+
+/*
+ * Return TRUE when the len bytes at str, in the client encoding ccsc, hold
+ * a character that the server converts to an ASCII backslash on its way
+ * into the database encoding. The server's conversion from SHIFT_JIS_2004
+ * to UTF8 turns 0x81 0x5F into 0x5c. Its other default conversions into a
+ * database encoding turn no one- or two-byte character into a backslash
+ * or a quote. The driver reads 0x81 0x5F as one character and does not
+ * double it, so in a literal where the server takes a backslash as an
+ * escape, it escapes the byte after it, which can be the closing quote.
+ * The scan stops at a NUL. An unknown database encoding counts as UTF8.
+ */
+BOOL
+CC_has_backslash_character(const ConnectionClass *self, int ccsc,
+						   const char *str, size_t len)
+{
+	const char *encoding;
+	BOOL		utf8;
+	int			entered = 0;
+	encoded_str	encstr;
+	size_t		i;
+
+	if (SHIFT_JIS_2004 != ccsc)
+		return FALSE;
+	/*
+	 * libpq can replace the setting while it is read, as the comment in
+	 * CC_get_client_encoding_code() explains.
+	 */
+	ENTER_INNER_CONN_CS((ConnectionClass *) self, entered);
+	encoding = self->pqconn ?
+		PQparameterStatus(self->pqconn, "server_encoding") : NULL;
+	utf8 = (NULL == encoding || UTF8 == pg_CS_code(encoding));
+	LEAVE_INNER_CONN_CS(entered, (ConnectionClass *) self);
+	if (!utf8)
+		return FALSE;
+	encoded_str_constr(&encstr, ccsc, str);
+	for (i = 0; i < len && str[i]; i++)
+	{
+		encoded_nextchar(&encstr);
+		/* the state is 2 at the first byte of a two-byte character */
+		if (2 == ENCODE_STATUS(encstr) &&
+			0x81 == (UCHAR) str[i] &&
+			i + 1 < len && 0x5f == (UCHAR) str[i + 1])
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/*
  * Return TRUE when the server folds the unquoted identifier name, of len
  * bytes, in a way the driver can't: the name has a non-ASCII character and
  * the database encoding is single-byte. The server then folds accented
@@ -818,7 +888,6 @@ CC_cleanup(ConnectionClass *self, BOOL keepCommunication)
 			free(self->server_encoding);
 			self->server_encoding = NULL;
 		}
-		reset_current_schema(self);
 	}
 	/* Free cached table info */
 	CC_clear_col_info(self, TRUE);
@@ -1904,30 +1973,6 @@ MYLOG(0, "entering\n");
 }
 
 static BOOL
-is_setting_search_path(const char *query)
-{
-	const char *q = query;
-	if (strnicmp(q, "set", 3) != 0)
-		return FALSE;
-	q += 3;
-	while (isspace((UCHAR) *q)) q++;
-	for (; *q;)
-	{
-		if (IS_NOT_SPACE(*q))
-		{
-			if (strnicmp(q, "search_path", 11) == 0)
-				return TRUE;
-			q++;
-			while (IS_NOT_SPACE(*q))
-				q++;
-		}
-		else
-			q++;
-	}
-	return FALSE;
-}
-
-static BOOL
 CC_from_PGresult(QResultClass *res, StatementClass *stmt,
 				 ConnectionClass *conn, const char *cursor, PGresult **pgres)
 {
@@ -2470,12 +2515,6 @@ MYLOG(DETAIL_LOG_LEVEL, "Discarded a RELEASE result\n");
 						res->recent_processed_row_count = pg_atoi(ptr + 1);
 					else
 						res->recent_processed_row_count = -1;
-					if (self->current_schema_valid &&
-						strnicmp(cmdbuffer, "SET", 3) == 0)
-					{
-						if (is_setting_search_path(query))
-							reset_current_schema(self);
-					}
 				}
 
 				if (QR_command_successful(res))
@@ -3105,32 +3144,37 @@ CC_log_error(const char *func, const char *desc, const ConnectionClass *self)
 }
 
 /*
- *	This doesn't really return the CURRENT SCHEMA
- *	but there's no alternative.
+ *	Ask the server for current_schema(). The answer is not kept for the
+ *	next call: SET ROLE, set_config(), RESET, a rollback and the end of a
+ *	SET LOCAL all change it, and the driver sees none of them. A name
+ *	kept from an earlier call makes the catalog functions describe a
+ *	table of the same name in the schema that was current before.
+ *
+ *	Returns a copy for the caller to free, or NULL when the query fails
+ *	or current_schema() is NULL, which it is when search_path names no
+ *	existing schema.
  */
-const char *
+char *
 CC_get_current_schema(ConnectionClass *conn)
 {
-	if (!conn->current_schema_valid)
-	{
-		QResultClass	*res;
+	QResultClass	*res;
+	char	*current_schema = NULL;
 
-		if (res = CC_send_query(conn, "select current_schema()", NULL, READ_ONLY_QUERY, NULL), QR_command_maybe_successful(res))
+	if (res = CC_send_query(conn, "select pg_catalog.current_schema()",
+							NULL, READ_ONLY_QUERY, NULL),
+		QR_command_maybe_successful(res))
+	{
+		/* a reply with rows but no columns has no tuple storage */
+		if (QR_get_num_total_tuples(res) == 1 &&
+		    QR_NumResultCols(res) >= 1)
 		{
-			/* a reply with rows but no columns has no tuple storage */
-			if (QR_get_num_total_tuples(res) == 1 &&
-			    QR_NumResultCols(res) >= 1)
-			{
-				char *curschema = QR_get_value_backend_text(res, 0, 0);
-				if (curschema)
-					conn->current_schema = strdup(curschema);
-			}
-			if (conn->current_schema)
-				conn->current_schema_valid = TRUE;
+			char *curschema = QR_get_value_backend_text(res, 0, 0);
+			if (curschema)
+				current_schema = strdup(curschema);
 		}
-		QR_Destructor(res);
 	}
-	return (const char *) conn->current_schema;
+	QR_Destructor(res);
+	return current_schema;
 }
 
 int	CC_mark_a_object_to_discard(ConnectionClass *conn, int type, const char *plan)
@@ -3670,7 +3714,14 @@ schema_str(char *buf, int buflen, const SQLCHAR *s, SQLLEN len, BOOL table_is_va
 		 * naming.
 		 */
 		if (table_is_valid)
-			return my_str(buf, buflen, fmt, CC_get_current_schema(conn), SQL_NTS);
+		{
+			char	*curschema = CC_get_current_schema(conn);
+			int	ret = my_str(buf, buflen, fmt, curschema, SQL_NTS);
+
+			if (curschema)
+				free(curschema);
+			return ret;
+		}
 		return 0;
 	}
 	return my_str(buf, buflen, fmt, (char *) s, len);
@@ -3703,13 +3754,13 @@ schema_appendPQExpBuffer1(PQExpBufferData *buf, const char *fmt, const char *s1,
 		/*
 		 * No schema was given, so the current one is meant. Let the server
 		 * compare against current_schema() rather than name the schema
-		 * here: the driver's cached name goes stale when search_path
-		 * changes in a way it does not see, and it has none at all when
+		 * here: a name the driver asked for before the query can be out
+		 * of date when the query runs, and there is none at all when
 		 * current_schema() is NULL, which is every session whose
-		 * search_path names no existing schema. Naming it here left the
-		 * condition out of the query altogether in that case, and the
-		 * query then matched a relation of that name in any schema,
-		 * another session's temporary table included.
+		 * search_path names no existing schema. Without a name the
+		 * condition would be left out of the query, which would then
+		 * match a relation of that name in any schema, another session's
+		 * temporary table included.
 		 *
 		 * current_schema() is NULL for such a session, so the condition
 		 * matches no row, which is the safe answer rather than a wrong

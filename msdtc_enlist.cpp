@@ -610,9 +610,14 @@ HRESULT IAsyncPG::RequestExec(DWORD type, HRESULT res)
 	switch (type)
 	{
 		case PrepareExec:
-			if (done || NULL == dtcconn)
+			if (done)
 			{
-				res = E_UNEXPECTED;
+				/*
+				 * Already answered, and the enlistment is released. The
+				 * thread must exit with S_OK, or ClosePrepareThread()
+				 * releases this object once more.
+				 */
+				ret = S_OK;
 				break;
 			}
 			if (econn = getLockedXAConn(), NULL != econn)
@@ -632,6 +637,17 @@ HRESULT IAsyncPG::RequestExec(DWORD type, HRESULT res)
 				}
 				PgDtc_set_property(econn, inprogress, (void *) 0);
 				CONN_CS_RELEASE(econn);
+			}
+			else
+			{
+				/*
+				 * Without a connection, detached by ReleaseConnection()
+				 * or not isolated, the transaction was not prepared.
+				 * PrepareRequest() has accepted the request, so the
+				 * transaction manager waits for a vote, and it must be
+				 * no.
+				 */
+				res = E_FAIL;
 			}
 			if (S_OK != res)
 			{
@@ -721,8 +737,8 @@ HRESULT IAsyncPG::ReleaseConnection(void)
 		 * and the application is about to free the connection.  Detach it,
 		 * or AbortRequest, PrepareRequest and SetDone would use the freed
 		 * ConnectionClass.  Without a connection AbortRequest skips the local
-		 * rollback, which the server has already done, and PrepareExec fails
-		 * with E_UNEXPECTED, so the global transaction aborts.
+		 * rollback, which the server has already done, and PrepareExec votes
+		 * E_FAIL, so the global transaction aborts.
 		 *
 		 * Don't isolate a dead connection instead: getLockedXAConn() would
 		 * reconnect the copy, and a one-phase commit on the new session would

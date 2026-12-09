@@ -191,7 +191,12 @@ SQLDriverConnectW(HDBC hdbc,
 	{
 		SQLLEN outlen = olen;
 
-		if (olen < obuflen)
+		/*
+		 * szOut holds at most maxlen - 1 bytes and a NUL. A string of
+		 * maxlen bytes or more is cut, so its length must come from
+		 * olen and not from converting what is left of it.
+		 */
+		if (olen < maxlen)
 			outlen = utf8_to_ucs2(szOut, olen, szConnStrOut, cbConnStrOutMax);
 		else
 			utf8_to_ucs2(szOut, maxlen, szConnStrOut, cbConnStrOutMax);

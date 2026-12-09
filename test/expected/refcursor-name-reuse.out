@@ -7,4 +7,10 @@ second query
 injected tables found:
 Result set:
 0
+refcursor with a long name was refused
+
+34000=Refcursor name is too long
+Result set:
+third query
+rows fetched with a 112-byte refcursor name: 350
 disconnecting

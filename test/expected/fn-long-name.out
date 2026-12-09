@@ -1,0 +1,18 @@
+connected
+
+Query: SELECT public.fn_escape_with_a_name_longer_than_the_key_buffer_of_the_driver_('plain')
+Result set:
+the whole name: plain
+
+Query: SELECT {fn public.fn_escape_with_a_name_longer_than_the_key_buffer_of_the_driver_('escape')}
+Result set:
+the whole name: escape
+
+Query: SELECT {fn public.fn_escape_with_a_name_longer_than_the_key_buffer_of_the_driver_ ({fn UCASE('nested')}) }
+Result set:
+the whole name: NESTED
+
+Query: SELECT {fn v.a_column_with_a_name_of_the_greatest_length_that_a_server_takes } FROM (SELECT 'no arguments' AS a_column_with_a_name_of_the_greatest_length_that_a_server_takes) v
+Result set:
+no arguments
+disconnecting

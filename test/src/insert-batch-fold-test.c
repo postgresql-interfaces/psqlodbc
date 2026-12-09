@@ -201,6 +201,10 @@ int main(int argc, char **argv)
 	array_insert("INSERT INTO test_fold VALUES (?, upper(?))", -1);
 	report_and_reset(hstmt);
 
+	/* So does an ODBC escape inside the tuple, which has its own as well */
+	array_insert("INSERT INTO test_fold VALUES (?, {fn UCASE(?)})", -1);
+	report_and_reset(hstmt);
+
 	/* A null parameter is one tuple of the fold like any other */
 	array_insert("INSERT INTO test_fold VALUES (?, ?)", 3);
 	report_and_reset(hstmt);
@@ -215,6 +219,15 @@ int main(int argc, char **argv)
 
 	/* A statement without a VALUES tuple refuses the fold as well */
 	array_insert("INSERT INTO test_fold SELECT ?, ?", -1);
+	report_and_reset(hstmt);
+
+	/*
+	 * The word VALUES without a '(' behind it does not start a tuple. Here
+	 * it is the alias of the table, and the parentheses that end the
+	 * statement are those of a function call.
+	 */
+	array_insert("INSERT INTO test_fold AS values"
+		     " SELECT * FROM unnest(ARRAY[?], ARRAY[?])", -1);
 	report_and_reset(hstmt);
 
 	/* The trigger holds the function, so the table goes first */

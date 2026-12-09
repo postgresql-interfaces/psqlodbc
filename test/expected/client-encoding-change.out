@@ -1,0 +1,31 @@
+connected
+disconnecting
+connected
+disconnecting
+connected
+disconnecting
+connected
+disconnecting
+connected
+GBK at connection time, parameter: 0 rows
+GBK at connection time, table name pattern: 0 rows
+GBK at connection time, table name identifier: 0 rows
+UTF8 after SET, parameter: 0 rows
+UTF8 after SET, table name pattern: 0 rows
+UTF8 after SET, table name identifier: 0 rows
+UTF8 after DISCARD ALL, parameter: 0 rows
+UTF8 after DISCARD ALL, table name pattern: 0 rows
+UTF8 after DISCARD ALL, table name identifier: 0 rows
+disconnecting
+connected
+UTF8 at connection time, parameter: 0 rows
+GBK after SET, parameter: 0 rows
+GBK after SET, table name pattern: 0 rows
+GBK after SET, table name identifier: 0 rows
+UTF8 after RESET, parameter: 0 rows
+GBK after set_config(), parameter: 0 rows
+UTF8 in a transaction, parameter: 0 rows
+GBK after rollback, parameter: 0 rows
+disconnecting
+connected
+disconnecting

@@ -1,0 +1,68 @@
+UseServerSidePrepare=1
+connected
+SELECT E'it''s \'?' AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+it's '?	P
+SELECT E'it''s \'{fn ucase(x)}' AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+it's '{fn ucase(x)}	P
+SELECT {d E'2001-02-03''\'}'} AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+2001-02-03	P
+SELECT E'it' -- ?
+ '\'s?' AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+it's?	P
+SELECT E'it'
+'\'s {fn ucase(x)}' AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+it's {fn ucase(x)}	P
+SELECT {d E'2001-02-03' -- }
+ '\'}'} AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+2001-02-03	P
+disconnecting
+UseServerSidePrepare=0
+connected
+SELECT E'it''s \'?' AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+it's '?	P
+SELECT E'it''s \'{fn ucase(x)}' AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+it's '{fn ucase(x)}	P
+SELECT {d E'2001-02-03''\'}'} AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+2001-02-03	P
+SELECT E'it' -- ?
+ '\'s?' AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+it's?	P
+SELECT E'it'
+'\'s {fn ucase(x)}' AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+it's {fn ucase(x)}	P
+SELECT {d E'2001-02-03' -- }
+ '\'}'} AS a, ?::text AS b
+SQLNumParams: 1
+Result set:
+2001-02-03	P
+disconnecting
+connected
+SELECT id, t, E'it'
+'\' FROM x WHERE y' AS c FROM keyset_literal ORDER BY id
+keyset-driven: yes
+Result set:
+1	one	it' FROM x WHERE y
+2	two	it' FROM x WHERE y
+disconnecting

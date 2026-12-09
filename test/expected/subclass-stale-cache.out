@@ -1,0 +1,7 @@
+connected
+without child: fetched id 1
+with child: fetched id 1
+with child: SQLSetPos(SQL_DELETE) succeeded
+Result set:
+2	child
+disconnecting

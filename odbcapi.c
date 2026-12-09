@@ -90,6 +90,39 @@ static BOOL theResultIsEmpty(const StatementClass *stmt)
 	return (0 == QR_get_num_total_tuples(res));
 }
 
+/*
+ *	The lower-case forms of the schema and object names, for the second
+ *	search of a catalog function whose first one found no rows. Each is
+ *	NULL when the name is to stay as it is: when it has no letter to fold,
+ *	see make_lstring_ifneeded(), and when a relation, or with procedure a
+ *	function, exists under the names given, see
+ *	PGAPI_CatalogObjectExists() for that and for any_schema. That object
+ *	has been searched already, and the rows of another one are not its
+ *	answer.
+ */
+static void
+lowerNamesIfAbsent(StatementClass *stmt, BOOL procedure, BOOL any_schema,
+				   UWORD flag,
+				   const SQLCHAR *SchemaName, SQLSMALLINT NameLength2,
+				   const SQLCHAR *ObjectName, SQLSMALLINT NameLength3,
+				   SQLCHAR **newSc, SQLCHAR **newOb)
+{
+	ConnectionClass *conn = SC_get_conn(stmt);
+
+	*newSc = make_lstring_ifneeded(conn, SchemaName, NameLength2, TRUE);
+	*newOb = make_lstring_ifneeded(conn, ObjectName, NameLength3, TRUE);
+	if ((NULL != *newSc || NULL != *newOb) &&
+	    PGAPI_CatalogObjectExists(stmt, procedure, SchemaName, NameLength2,
+								  ObjectName, NameLength3, any_schema, flag))
+	{
+		if (*newSc)
+			free(*newSc);
+		if (*newOb)
+			free(*newOb);
+		*newSc = *newOb = NULL;
+	}
+}
+
 #ifndef	UNICODE_SUPPORTXX
 RETCODE		SQL_API
 SQLColumns(HSTMT StatementHandle,
@@ -159,12 +192,15 @@ SQLColumns(HSTMT StatementHandle,
 			ctName = newCt;
 			reexec = TRUE;
 		}
-		if (newSc = make_lstring_ifneeded(conn, SchemaName, NameLength2, ifallupper), NULL != newSc)
+		lowerNamesIfAbsent(stmt, FALSE, FALSE, flag,
+						   SchemaName, NameLength2,
+						   TableName, NameLength3, &newSc, &newTb);
+		if (NULL != newSc)
 		{
 			scName = newSc;
 			reexec = TRUE;
 		}
-		if (newTb = make_lstring_ifneeded(conn, TableName, NameLength3, ifallupper), NULL != newTb)
+		if (NULL != newTb)
 		{
 			tbName = newTb;
 			reexec = TRUE;
@@ -802,41 +838,11 @@ SQLSpecialColumns(HSTMT StatementHandle, SQLUSMALLINT IdentifierType,
 		ret = PGAPI_SpecialColumns(StatementHandle, IdentifierType, ctName,
 			NameLength1, scName, NameLength2, tbName, NameLength3,
 							Scope, Nullable);
-	if (SQL_SUCCESS == ret && theResultIsEmpty(stmt) &&
-	    !SC_is_lower_case(stmt, SC_get_conn(stmt)))
-	{
-		BOOL	ifallupper = TRUE, reexec = FALSE;
-		SQLCHAR *newCt =NULL, *newSc = NULL, *newTb = NULL;
-		ConnectionClass *conn = SC_get_conn(stmt);
-
-		if (newCt = make_lstring_ifneeded(conn, CatalogName, NameLength1, ifallupper), NULL != newCt)
-		{
-			ctName = newCt;
-			reexec = TRUE;
-		}
-		if (newSc = make_lstring_ifneeded(conn, SchemaName, NameLength2, ifallupper), NULL != newSc)
-		{
-			scName = newSc;
-			reexec = TRUE;
-		}
-		if (newTb = make_lstring_ifneeded(conn, TableName, NameLength3, ifallupper), NULL != newTb)
-		{
-			tbName = newTb;
-			reexec = TRUE;
-		}
-		if (reexec)
-		{
-			ret = PGAPI_SpecialColumns(StatementHandle, IdentifierType, ctName,
-			NameLength1, scName, NameLength2, tbName, NameLength3,
-							Scope, Nullable);
-			if (newCt)
-				free(newCt);
-			if (newSc)
-				free(newSc);
-			if (newTb)
-				free(newTb);
-		}
-	}
+	/*
+	 * No second search with lower-cased names here, unlike in the other
+	 * catalog functions: PGAPI_SpecialColumns() fails when the table does
+	 * not exist, so an empty result is the answer of the table named.
+	 */
 	ret = DiscardStatementSvp(stmt, ret, FALSE);
 	LEAVE_STMT_CS(stmt);
 	return ret;
@@ -899,12 +905,17 @@ SQLStatistics(HSTMT StatementHandle,
 			ctName = newCt;
 			reexec = TRUE;
 		}
-		if (newSc = make_lstring_ifneeded(conn, SchemaName, NameLength2, ifallupper), NULL != newSc)
+		lowerNamesIfAbsent(stmt, FALSE, FALSE,
+						   PODBC_NOT_SEARCH_PATTERN |
+						   PODBC_SEARCH_PUBLIC_SCHEMA,
+						   SchemaName, NameLength2,
+						   TableName, NameLength3, &newSc, &newTb);
+		if (NULL != newSc)
 		{
 			scName = newSc;
 			reexec = TRUE;
 		}
-		if (newTb = make_lstring_ifneeded(conn, TableName, NameLength3, ifallupper), NULL != newTb)
+		if (NULL != newTb)
 		{
 			tbName = newTb;
 			reexec = TRUE;
@@ -987,12 +998,16 @@ SQLTables(HSTMT StatementHandle,
 			ctName = newCt;
 			reexec = TRUE;
 		}
-		if (newSc = make_lstring_ifneeded(conn, SchemaName, NameLength2, ifallupper), NULL != newSc)
+		/* the check takes a relation of any type, not only those asked for */
+		lowerNamesIfAbsent(stmt, FALSE, FALSE, flag,
+						   SchemaName, NameLength2,
+						   TableName, NameLength3, &newSc, &newTb);
+		if (NULL != newSc)
 		{
 			scName = newSc;
 			reexec = TRUE;
 		}
-		if (newTb = make_lstring_ifneeded(conn, TableName, NameLength3, ifallupper), NULL != newTb)
+		if (NULL != newTb)
 		{
 			tbName = newTb;
 			reexec = TRUE;
@@ -1083,12 +1098,16 @@ SQLColumnPrivileges(HSTMT hstmt,
 			ctName = newCt;
 			reexec = TRUE;
 		}
-		if (newSc = make_lstring_ifneeded(conn, szSchemaName, cbSchemaName, ifallupper), NULL != newSc)
+		/* without a schema name PGAPI_ColumnPrivileges() looks at all */
+		lowerNamesIfAbsent(stmt, FALSE, TRUE, PODBC_NOT_SEARCH_PATTERN,
+						   szSchemaName, cbSchemaName,
+						   szTableName, cbTableName, &newSc, &newTb);
+		if (NULL != newSc)
 		{
 			scName = newSc;
 			reexec = TRUE;
 		}
-		if (newTb = make_lstring_ifneeded(conn, szTableName, cbTableName, ifallupper), NULL != newTb)
+		if (NULL != newTb)
 		{
 			tbName = newTb;
 			reexec = TRUE;
@@ -1257,12 +1276,19 @@ SQLForeignKeys(HSTMT hstmt,
 			pkctName = newPkct;
 			reexec = TRUE;
 		}
-		if (newPksc = make_lstring_ifneeded(conn, szPkSchemaName, cbPkSchemaName, ifallupper), NULL != newPksc)
+		/* each table on its own: one may exist and the other not */
+		lowerNamesIfAbsent(stmt, FALSE, FALSE, PODBC_NOT_SEARCH_PATTERN,
+						   szPkSchemaName, cbPkSchemaName,
+						   szPkTableName, cbPkTableName, &newPksc, &newPktb);
+		lowerNamesIfAbsent(stmt, FALSE, FALSE, PODBC_NOT_SEARCH_PATTERN,
+						   szFkSchemaName, cbFkSchemaName,
+						   szFkTableName, cbFkTableName, &newFksc, &newFktb);
+		if (NULL != newPksc)
 		{
 			pkscName = newPksc;
 			reexec = TRUE;
 		}
-		if (newPktb = make_lstring_ifneeded(conn, szPkTableName, cbPkTableName, ifallupper), NULL != newPktb)
+		if (NULL != newPktb)
 		{
 			pktbName = newPktb;
 			reexec = TRUE;
@@ -1272,12 +1298,12 @@ SQLForeignKeys(HSTMT hstmt,
 			fkctName = newFkct;
 			reexec = TRUE;
 		}
-		if (newFksc = make_lstring_ifneeded(conn, szFkSchemaName, cbFkSchemaName, ifallupper), NULL != newFksc)
+		if (NULL != newFksc)
 		{
 			fkscName = newFksc;
 			reexec = TRUE;
 		}
-		if (newFktb = make_lstring_ifneeded(conn, szFkTableName, cbFkTableName, ifallupper), NULL != newFktb)
+		if (NULL != newFktb)
 		{
 			fktbName = newFktb;
 			reexec = TRUE;
@@ -1430,12 +1456,17 @@ SQLPrimaryKeys(HSTMT hstmt,
 			ctName = newCt;
 			reexec = TRUE;
 		}
-		if (newSc = make_lstring_ifneeded(conn, szSchemaName, cbSchemaName, ifallupper), NULL != newSc)
+		lowerNamesIfAbsent(stmt, FALSE, FALSE,
+						   PODBC_NOT_SEARCH_PATTERN |
+						   PODBC_SEARCH_PUBLIC_SCHEMA,
+						   szSchemaName, cbSchemaName,
+						   szTableName, cbTableName, &newSc, &newTb);
+		if (NULL != newSc)
 		{
 			scName = newSc;
 			reexec = TRUE;
 		}
-		if (newTb = make_lstring_ifneeded(conn, szTableName, cbTableName, ifallupper), NULL != newTb)
+		if (NULL != newTb)
 		{
 			tbName = newTb;
 			reexec = TRUE;
@@ -1524,12 +1555,16 @@ SQLProcedureColumns(HSTMT hstmt,
 			ctName = newCt;
 			reexec = TRUE;
 		}
-		if (newSc = make_lstring_ifneeded(conn, szSchemaName, cbSchemaName, ifallupper), NULL != newSc)
+		/* without a schema name PGAPI_ProcedureColumns() looks at all */
+		lowerNamesIfAbsent(stmt, TRUE, TRUE, flag,
+						   szSchemaName, cbSchemaName,
+						   szProcName, cbProcName, &newSc, &newPr);
+		if (NULL != newSc)
 		{
 			scName = newSc;
 			reexec = TRUE;
 		}
-		if (newPr = make_lstring_ifneeded(conn, szProcName, cbProcName, ifallupper), NULL != newPr)
+		if (NULL != newPr)
 		{
 			prName = newPr;
 			reexec = TRUE;
@@ -1622,12 +1657,15 @@ SQLProcedures(HSTMT hstmt,
 			ctName = newCt;
 			reexec = TRUE;
 		}
-		if (newSc = make_lstring_ifneeded(conn, szSchemaName, cbSchemaName, ifallupper), NULL != newSc)
+		lowerNamesIfAbsent(stmt, TRUE, FALSE, flag,
+						   szSchemaName, cbSchemaName,
+						   szProcName, cbProcName, &newSc, &newPr);
+		if (NULL != newSc)
 		{
 			scName = newSc;
 			reexec = TRUE;
 		}
-		if (newPr = make_lstring_ifneeded(conn, szProcName, cbProcName, ifallupper), NULL != newPr)
+		if (NULL != newPr)
 		{
 			prName = newPr;
 			reexec = TRUE;
@@ -1735,12 +1773,19 @@ SQLTablePrivileges(HSTMT hstmt,
 			ctName = newCt;
 			reexec = TRUE;
 		}
-		if (newSc = make_lstring_ifneeded(conn, szSchemaName, cbSchemaName, ifallupper), NULL != newSc)
+		/*
+		 * Without a schema name PGAPI_TablePrivileges() looks at all
+		 * schemas or at the current one, so the check looks at all.
+		 */
+		lowerNamesIfAbsent(stmt, FALSE, TRUE, flag,
+						   szSchemaName, cbSchemaName,
+						   szTableName, cbTableName, &newSc, &newTb);
+		if (NULL != newSc)
 		{
 			scName = newSc;
 			reexec = TRUE;
 		}
-		if (newTb = make_lstring_ifneeded(conn, szTableName, cbTableName, ifallupper), NULL != newTb)
+		if (NULL != newTb)
 		{
 			tbName = newTb;
 			reexec = TRUE;

@@ -44,7 +44,11 @@
 #define COLI_INCR	16
 #define COLI_RECYCLE	128
 
-static const char *getNextToken(int ccsc, char escape_in_literal, const char *start, const char *s, char *token, int smax, char *delim, char *quote, char *dquote, char *numeric);
+static const char *getNextToken(int ccsc, char escape_in_literal,
+								const char *start, const char *s,
+								char *token, int smax, char *delim,
+								char *quote, char *dquote, char *uescape,
+								char *numeric);
 static	void	getColInfo(COL_INFO *col_info, FIELD_INFO *fi, int k);
 static	char	searchColInfo(COL_INFO *col_info, FIELD_INFO *fi);
 static	BOOL	getColumnsInfo(ConnectionClass *, TABLE_INFO *, OID, StatementClass *);
@@ -122,17 +126,32 @@ skip_blanks_and_comments(const UCHAR *tstr)
 	}
 }
 
+/*
+ * Is str the start of an identifier with Unicode escapes, U&"..."? As in
+ * the server's lexer the prefix is in either case and takes no white space.
+ * The caller knows that str starts a token.
+ */
+static BOOL
+isUnicodeIdentifierStart(const UCHAR *str)
+{
+	return ('U' == str[0] || 'u' == str[0]) &&
+		'&' == str[1] && IDENTIFIER_QUOTE == str[2];
+}
+
 static const char *
 getNextToken(
 	int ccsc, /* client encoding */
 	char escape_ch,
 	const char *start, /* beginning of the statement that s points into */
-	const char *s, char *token, int smax, char *delim, char *quote, char *dquote, char *numeric)
+	const char *s, char *token, int smax, char *delim, char *quote,
+	char *dquote,
+	char *uescape, /* the token is an identifier with Unicode escapes */
+	char *numeric)
 {
 	size_t		out = 0;
-	size_t		taglen;
+	size_t		taglen, contlen;
 	char		in_quote, in_dollar_quote, in_escape;
-	const	UCHAR	*tag, *tagend;
+	const	UCHAR	*tag;
 	encoded_str	encstr;
 	char		escape_in_literal;
 	const UCHAR *tstr = (const UCHAR *) s;
@@ -160,6 +179,8 @@ getNextToken(
 		*quote = FALSE;
 	if (dquote)
 		*dquote = FALSE;
+	if (uescape)
+		*uescape = FALSE;
 	if (numeric)
 		*numeric = FALSE;
 
@@ -184,15 +205,21 @@ getNextToken(
 			qc = tchar;
 			if (qc == DOLLAR_QUOTE)
 			{
-				in_quote = in_dollar_quote = TRUE;
-				tag = tstr;
-				taglen = 1;
-				if (tagend = (const UCHAR *) strchr((const char *) tstr + 1, DOLLAR_QUOTE), NULL != tagend)
-					taglen = tagend - tstr + 1;
-				tstr += (taglen - 1);
-				encoded_position_shift(&encstr, taglen - 1);
-				if (quote)
-					*quote = TRUE;
+				/*
+				 * As in the server, only a well-formed tag opens a
+				 * dollar quote. Any other '$', like the one of $1,
+				 * is a token of its own.
+				 */
+				taglen = findTag((const char *) tstr, ccsc);
+				if (taglen > 0)
+				{
+					in_quote = in_dollar_quote = TRUE;
+					tag = tstr;
+					tstr += (taglen - 1);
+					encoded_position_shift(&encstr, taglen - 1);
+					if (quote)
+						*quote = TRUE;
+				}
 			}
 			else if (qc == LITERAL_QUOTE)
 			{
@@ -211,6 +238,23 @@ getNextToken(
 				in_quote = TRUE;
 				if (dquote)
 					*dquote = TRUE;
+			}
+			else if (isUnicodeIdentifierStart(tstr))
+			{
+				/*
+				 * U&"..." is one identifier for the server, not a name
+				 * U, an operator and a quoted name. It is scanned as a
+				 * quoted identifier. The escapes are not decoded, so the
+				 * token is not the name, and the caller is told so.
+				 */
+				tstr += 2;
+				encoded_position_shift(&encstr, 2);
+				qc = IDENTIFIER_QUOTE;
+				in_quote = TRUE;
+				if (dquote)
+					*dquote = TRUE;
+				if (uescape)
+					*uescape = TRUE;
 			}
 		} /* out == 0 */
 		if (in_quote) /* dquote, dollar_quote */
@@ -247,13 +291,28 @@ getNextToken(
 							tstr++;
 							tchar = encoded_nextchar(&encstr);
 						}
+						else if (LITERAL_QUOTE == qc &&
+							 (contlen = literalContinues(
+								(const char *) tstr, encstr.ccsc)) > 0)
+						{
+							/* the literal goes on at a quote after a newline */
+							tstr += contlen;
+							encoded_position_shift(&encstr, contlen);
+							continue;
+						}
 						else
 							break;
 					}
 					else if (strncmp((const char *) tstr, (const char *) tag, taglen) == 0)
 					{
+						/*
+						 * Step to the last '$' of the closing tag. tchar
+						 * stays that '$', so that the tchar == qc test
+						 * after the loop steps over it. A '$' left in
+						 * place opens another dollar quote.
+						 */
 						tstr += (taglen - 1);
-						tchar = encoded_position_shift(&encstr, taglen - 1);
+						encoded_position_shift(&encstr, taglen - 1);
 						break;
 					}
 					if (out < smax)
@@ -423,7 +482,7 @@ MYLOG(DETAIL_LOG_LEVEL, "%d col=%s\n", k, col);
  * the server uses, and the statement must not be resolved with it.
  */
 static
-BOOL lower_the_name(char *name, ConnectionClass *conn, BOOL dquote)
+BOOL lower_the_name(char *name, ConnectionClass *conn, int ccsc, BOOL dquote)
 {
 	if (!dquote)
 	{
@@ -432,7 +491,7 @@ BOOL lower_the_name(char *name, ConnectionClass *conn, BOOL dquote)
 
 		if (CC_cannot_fold_identifier(conn, name, strlen(name)))
 			return FALSE;
-		make_encoded_str(&encstr, conn, name);
+		encoded_str_constr(&encstr, ccsc, name);
 
 		/* lower case table name */
 		for (ptr = name; *ptr; ptr++)
@@ -855,11 +914,62 @@ MYPRINTF(0, "->%d\n", updatable);
 	return TRUE;
 }
 
+/*
+ *	The OID of the relation that a schema-qualified name refers to in the
+ *	catalog, or 0 when there is none, and in *hassubclass whether the
+ *	relation has or had children (TRUE when unknown). The names are matched as
+ *	PGAPI_Columns() matches them when getColumnsInfo() looks a table up by
+ *	name, and unlike a cast to regclass the query raises no error for a
+ *	name that is not a relation.
+ */
+static OID
+getOidFromTable(ConnectionClass *conn, StatementClass *stmt,
+				pgNAME schema_name, pgNAME table_name, BOOL *hassubclass)
+{
+	QResultClass	*res;
+	char		query[256 + 2 * ESCAPED_NAME_BUFSIZE];
+	char		nspcnv[ESCAPED_NAME_BUFSIZE], relcnv[ESCAPED_NAME_BUFSIZE];
+	const char	*oidstr, *subclass;
+	OID		reloid = 0;
+
+	*hassubclass = TRUE;
+	/* a name that doesn't fit, or an empty one, names no relation */
+	if (!identifierEscape_fits(SAFE_NAME(schema_name), sizeof(nspcnv)) ||
+	    !identifierEscape_fits(SAFE_NAME(table_name), sizeof(relcnv)))
+		return 0;
+	if (NULL == identifierEscape((const SQLCHAR *) SAFE_NAME(schema_name),
+						SQL_NTS, conn, nspcnv, sizeof(nspcnv), FALSE) ||
+	    NULL == identifierEscape((const SQLCHAR *) SAFE_NAME(table_name),
+						SQL_NTS, conn, relcnv, sizeof(relcnv), FALSE))
+		return 0;
+	SPRINTF_FIXED(query,
+			 "select c.oid, c.relhassubclass from pg_catalog.pg_class c"
+			 " inner join pg_catalog.pg_namespace n"
+			 " on n.oid operator(pg_catalog.=) c.relnamespace"
+			 " where c.relname operator(pg_catalog.=) %s'%s'"
+			 " and n.nspname operator(pg_catalog.=) %s'%s'",
+			 CC_literal_prefix(conn), relcnv, CC_literal_prefix(conn), nspcnv);
+	res = CC_send_query(conn, query, NULL,
+						READ_ONLY_QUERY | ROLLBACK_ON_ERROR, stmt);
+	if (QR_command_maybe_successful(res) &&
+	    QR_get_num_total_tuples(res) == 1 &&
+	    QR_NumResultCols(res) >= 2 &&
+	    NULL != (oidstr = QR_get_value_backend_text(res, 0, 0)))
+	{
+		reloid = (OID) strtoul(oidstr, NULL, 10);
+		subclass = QR_get_value_backend_text(res, 0, 1);
+		*hassubclass = (NULL == subclass || 'f' != subclass[0]);
+	}
+	QR_Destructor(res);
+	return reloid;
+}
+
 static BOOL
 getCOLIfromTable(ConnectionClass *conn, StatementClass *stmt, pgNAME *schema_name, pgNAME table_name, COL_INFO **coli)
 {
 	int	colidx;
-	BOOL	found = FALSE;
+	OID	reloid = 0;
+	BOOL	found = FALSE, probed = FALSE, hassubclass = TRUE;
 
 	*coli = NULL;
 	if (NAME_IS_NULL(table_name))
@@ -867,7 +977,7 @@ getCOLIfromTable(ConnectionClass *conn, StatementClass *stmt, pgNAME *schema_nam
 	if (NAME_IS_NULL(*schema_name))
 	{
 		QResultClass	*res;
-		char		token[128 + ESCAPED_NAME_BUFSIZE];
+		char		token[256 + ESCAPED_NAME_BUFSIZE];
 		char		relcnv[ESCAPED_NAME_BUFSIZE];
 		const char	*escaped;
 		BOOL		tblFound = FALSE;
@@ -887,9 +997,16 @@ getCOLIfromTable(ConnectionClass *conn, StatementClass *stmt, pgNAME *schema_nam
 		escaped = identifierEscape((const SQLCHAR *) SAFE_NAME(table_name), SQL_NTS, conn, relcnv, sizeof(relcnv), TRUE);
 		if (NULL == escaped)
 			return FALSE;
+		/*
+		 * pg_catalog has no =(oid, regclass), so a bare = would prefer
+		 * such an operator in another schema of the search_path.
+		 */
 		SPRINTF_FIXED(token,
-				 "select nspname from pg_namespace n, pg_class c"
-				 " where c.relnamespace=n.oid and c.oid=%s'%s'::regclass",
+				 "select n.nspname, c.oid, c.relhassubclass"
+				 " from pg_catalog.pg_namespace n, pg_catalog.pg_class c"
+				 " where c.relnamespace operator(pg_catalog.=) n.oid"
+				 " and c.oid operator(pg_catalog.=)"
+				 " %s'%s'::pg_catalog.regclass",
 				 CC_literal_prefix(conn), escaped);
 		/*
 		 * The statement and ROLLBACK_ON_ERROR give this probe a savepoint
@@ -910,10 +1027,17 @@ getCOLIfromTable(ConnectionClass *conn, StatementClass *stmt, pgNAME *schema_nam
 			 * storage, so check the column count before reading.
 			 */
 			if (QR_get_num_total_tuples(res) == 1 &&
-			    QR_NumResultCols(res) >= 1)
+			    QR_NumResultCols(res) >= 3)
 			{
+				const char	*oidstr = QR_get_value_backend_text(res, 0, 1);
+				const char	*subclass = QR_get_value_backend_text(res, 0, 2);
+
 				tblFound = TRUE;
 				STR_TO_NAME(*schema_name, QR_get_value_backend_text(res, 0, 0));
+				if (NULL != oidstr)
+					reloid = (OID) strtoul(oidstr, NULL, 10);
+				hassubclass = (NULL == subclass || 'f' != subclass[0]);
+				probed = TRUE;
 			}
 		}
 		QR_Destructor(res);
@@ -924,9 +1048,46 @@ getCOLIfromTable(ConnectionClass *conn, StatementClass *stmt, pgNAME *schema_nam
 	{
 		for (colidx = 0; colidx < conn->ntables; colidx++)
 		{
-			if (!NAMECMP(conn->col_info[colidx]->table_name, table_name) &&
+			if (!conn->col_info[colidx]->stale &&
+			    !NAMECMP(conn->col_info[colidx]->table_name, table_name) &&
 			    !NAMECMP(conn->col_info[colidx]->schema_name, *schema_name))
 			{
+				COL_INFO	*ccoli = conn->col_info[colidx];
+
+				/*
+				 * The names alone don't identify a cached table. The
+				 * cache is cleared only by a DROP TABLE or ALTER TABLE
+				 * of this connection, so a table that another session
+				 * dropped or renamed stays here under a name that a
+				 * different table can take. Its column defaults and
+				 * key would then go into the SQL the driver makes for
+				 * the new table (SELECT @@IDENTITY runs the default
+				 * of the identity column). So take an entry only
+				 * when it is the table that the name refers to in the
+				 * catalog.
+				 *
+				 * A CREATE TABLE of a partition or of an inheritance
+				 * child leaves the OID of the parent as it is. An
+				 * entry that says the table has no children then
+				 * makes positioned writes find a row by ctid alone,
+				 * which matches rows of the children too.
+				 */
+				if (!probed)
+				{
+					reloid = getOidFromTable(conn, stmt, *schema_name,
+											 table_name, &hassubclass);
+					probed = TRUE;
+				}
+				if (0 == reloid)
+					break;
+				if (ccoli->table_oid != reloid ||
+				    (hassubclass &&
+				     0 == (ccoli->table_info & TBINFO_HASSUBCLASS)))
+				{
+					/* see the stale member of struct col_info */
+					ccoli->stale = TRUE;
+					continue;
+				}
 				MYLOG(0, "FOUND col_info table='%s' schema='%s'\n", PRINT_NAME(table_name), PRINT_NAME(*schema_name));
 				found = TRUE;
 				break;
@@ -988,7 +1149,7 @@ getColumnsInfo(ConnectionClass *conn, TABLE_INFO *wti, OID greloid, StatementCla
 			for (k = 0; k < conn->ntables; k++)
 			{
 				tcoli = conn->col_info[k];
-				if (tcoli->table_oid == greloid)
+				if (!tcoli->stale && tcoli->table_oid == greloid)
 				{
 					/* We found appropriate coli object, so we will use it. */
 					coli = tcoli;
@@ -1005,7 +1166,8 @@ getColumnsInfo(ConnectionClass *conn, TABLE_INFO *wti, OID greloid, StatementCla
 				tcoli = conn->col_info[k];
 				if (1 < tcoli->refcnt)
 					continue; /* This coli object is used somewhere else, skipping it. */
-				if ((0 == tcoli->table_oid &&
+				if (tcoli->stale ||
+				    (0 == tcoli->table_oid &&
 				    NAME_IS_NULL(tcoli->table_name)) ||
 				    strnicmp(SAFE_NAME(tcoli->schema_name), "pg_temp_", 8) == 0)
 				{
@@ -1207,7 +1369,8 @@ MYLOG(DETAIL_LOG_LEVEL, "fi=%p greloid=%d col_info=%p\n", wti, greloid, wti->col
 
 		for (colidx = 0; colidx < conn->ntables; colidx++)
 		{
-			if (conn->col_info[colidx]->table_oid == greloid)
+			if (!conn->col_info[colidx]->stale &&
+			    conn->col_info[colidx]->table_oid == greloid)
 			{
 				MYLOG(0, "FOUND col_info table=%ul\n", greloid);
 				found = TRUE;
@@ -1294,7 +1457,7 @@ MYLOG(DETAIL_LOG_LEVEL, "entering fields=" FORMAT_SIZE_T " ntab=%d\n", nfields, 
 		TABLE_INFO	**ti = stmt->ti, *oneti;
 		ConnectionClass *conn = SC_get_conn(stmt);
 		OID	internal_asis_type = SQL_C_CHAR;
-		char		keycolnam[MAX_INFO_STRING];
+		char		keycolnam[COLUMN_NAME_STORAGE_LEN + 1];
 		SQLLEN		keycollen;
 
 		ret = PGAPI_AllocStmt(conn, &pstmt, 0);
@@ -1308,7 +1471,8 @@ MYLOG(DETAIL_LOG_LEVEL, "entering fields=" FORMAT_SIZE_T " ntab=%d\n", nfields, 
 		if (CC_is_in_unicode_driver(conn))
 			internal_asis_type = INTERNAL_ASIS_TYPE;
 #endif /* UNICODE_SUPPORT */
-		ret = PGAPI_BindCol(pstmt, 4, internal_asis_type, keycolnam, MAX_INFO_STRING, &keycollen);
+		ret = PGAPI_BindCol(pstmt, 4, internal_asis_type, keycolnam,
+							sizeof(keycolnam), &keycollen);
 		if (!SQL_SUCCEEDED(ret))
 			goto cleanup;
 		contains_key = TRUE;
@@ -1427,6 +1591,7 @@ parse_the_statement(StatementClass *stmt, BOOL check_hasoids, BOOL sqlsvr_check)
 	char		delim,
 				quote,
 				dquote,
+				uescape,
 				numeric,
 				unquoted;
 	const char *ptr;
@@ -1457,8 +1622,14 @@ parse_the_statement(StatementClass *stmt, BOOL check_hasoids, BOOL sqlsvr_check)
 	ConnectionClass *conn = SC_get_conn(stmt);
 	IRDFields	*irdflds;
 	BOOL		updatable = TRUE, column_has_alias = FALSE, fupdatable;
-	/* a table or column name that lower_the_name() can't fold */
+	/*
+	 * a table or column name that lower_the_name() can't fold, one
+	 * written with Unicode escapes, or a table with a column alias list
+	 */
 	BOOL		unresolved_name = FALSE;
+	int		ccsc;
+	/* a comma at the top level of FROM follows the previous token */
+	BOOL		from_comma = FALSE;
 
 	MYLOG(0, "entering...\n");
 
@@ -1494,9 +1665,24 @@ parse_the_statement(StatementClass *stmt, BOOL check_hasoids, BOOL sqlsvr_check)
 
 	delim = '\0';
 	token[0] = '\0';
-	while (pptr = (const char *) ptr, (delim != ',') ? STRCPY_FIXED(btoken, token) : (btoken[0] = '\0', 0), (ptr = getNextToken(conn->ccsc, CC_get_escape(conn), stmt->statement, pptr, token, sizeof(token), &delim, &quote, &dquote, &numeric)) != NULL)
+	/* one encoding for the whole scan */
+	ccsc = CC_get_client_encoding_code(conn);
+	while (pptr = (const char *) ptr,
+		   (delim != ',') ? STRCPY_FIXED(btoken, token) :
+		   (btoken[0] = '\0', 0),
+		   (ptr = getNextToken(ccsc, CC_get_escape(conn), stmt->statement,
+							   pptr, token, sizeof(token), &delim, &quote,
+							   &dquote, &uescape, &numeric)) != NULL)
 	{
 		unquoted = !(quote || dquote);
+
+		/*
+		 * The escapes of U&"..." are not decoded, so in the select list or
+		 * the FROM clause it names a table or column the driver doesn't
+		 * know.
+		 */
+		if (uescape && (in_select || in_from))
+			unresolved_name = TRUE;
 
 		if (delim)
 		{
@@ -1590,12 +1776,16 @@ parse_the_statement(StatementClass *stmt, BOOL check_hasoids, BOOL sqlsvr_check)
 						subqlevel = blevel;
 				}
 			}
-			else if (token[0] == '(')
+			else if (token[0] == '(' || token[0] == '[')
 			{
+				/*
+				 * Brackets nest like parentheses: the commas of
+				 * ARRAY[a, b] don't separate select-list fields.
+				 */
 				blevel++;
 				MYLOG(0, "blevel++ -> %d\n", blevel);
 				/* aggregate function ? */
-				if (stoken[0] && updatable && 0 == subqlevel)
+				if ('(' == token[0] && stoken[0] && updatable && 0 == subqlevel)
 				{
 					if (stricmp(stoken, "count") == 0 ||
 					    stricmp(stoken, "sum") == 0 ||
@@ -1607,7 +1797,7 @@ parse_the_statement(StatementClass *stmt, BOOL check_hasoids, BOOL sqlsvr_check)
 						updatable = FALSE;
 				}
 			}
-			else if (token[0] == ')')
+			else if (token[0] == ')' || token[0] == ']')
 			{
 				blevel--;
 				MYLOG(0, "blevel-- = %d\n", blevel);
@@ -1696,7 +1886,11 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 			{
 				BOOL	fi_reuse = FALSE;
 
-				if (!token[0])
+				/*
+				 * An empty token is no column unless it was quoted: ''
+				 * is a literal and a column of the result like any other.
+				 */
+				if (!token[0] && unquoted)
 					continue;
 
 				column_has_alias = FALSE;
@@ -1763,7 +1957,8 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 				else if (NULL != wfi)
 				{
 					STRX_TO_NAME(wfi->column_name, token);
-					if (!lower_the_name(GET_NAME(wfi->column_name), conn, dquote))
+					if (!lower_the_name(GET_NAME(wfi->column_name),
+										conn, ccsc, dquote))
 						unresolved_name = TRUE;
 					NULL_THE_NAME(wfi->before_dot);
 				}
@@ -1795,7 +1990,8 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 					}
 					MOVE_NAME(wfi->before_dot, wfi->column_name);
 					STRX_TO_NAME(wfi->column_name, token);
-					if (!lower_the_name(GET_NAME(wfi->column_name), conn, dquote))
+					if (!lower_the_name(GET_NAME(wfi->column_name),
+										conn, ccsc, dquote))
 						unresolved_name = TRUE;
 					/* dquote tells about the column name, not its qualifier */
 					wfi->dquote = dquote;
@@ -1893,6 +2089,20 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 		}
 		if (in_from)
 		{
+			/*
+			 * getNextToken() never returns a comma, only reports it as
+			 * the delimiter of the token before it. At the top level it
+			 * ends the FROM item whatever that token is: a name, an
+			 * alias, or the ')' of a function call, of a subquery or of
+			 * a column alias list. The next token starts a new item and
+			 * must not be taken for the alias of this one.
+			 */
+			if (from_comma)
+			{
+				in_table = FALSE;
+				out_table = TRUE;
+			}
+			from_comma = (0 == blevel && ',' == delim);
 			if ('\0' == token[0])
 				continue;
 			if (unquoted && ',' == token[0])
@@ -1940,9 +2150,7 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 				}
 				is_table_name = TRUE;
 				is_subquery = FALSE;
-				if (dquote)
-					;
-				else if (0 == stricmp(token, "select"))
+				if (!dquote && 0 == stricmp(token, "select"))
 				{
 					MYLOG(0, "got subquery lvl=%d\n", blevel);
 					is_table_name = FALSE;
@@ -1953,12 +2161,25 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 					MYLOG(0, "got srf? = '%s'\n", token);
 					is_table_name = FALSE;
 				}
+				/*
+				 * ROWS FROM (...) calls functions. FROM is a reserved
+				 * word, so it is never the alias of a table named rows.
+				 */
+				else if (!dquote && 0 == stricmp(token, "rows") &&
+						 0 == strnicmp(ptr, "from", 4) &&
+						 !isalnum((UCHAR) ptr[4]) && '_' != ptr[4] &&
+						 '$' != ptr[4] && (UCHAR) ptr[4] < 0x80)
+				{
+					MYLOG(0, "got ROWS FROM\n");
+					is_table_name = FALSE;
+				}
 				if (NULL != wti)
 				{
 					if (is_table_name)
 					{
 						STRX_TO_NAME(wti->table_name, token);
-						if (!lower_the_name(GET_NAME(wti->table_name), conn, dquote))
+						if (!lower_the_name(GET_NAME(wti->table_name),
+											conn, ccsc, dquote))
 							unresolved_name = TRUE;
 						MYLOG(0, "got table = '%s'\n", PRINT_NAME(wti->table_name));
 					}
@@ -2040,8 +2261,17 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 					{
 						MOVE_NAME(wti->schema_name, wti->table_name);
 						STRX_TO_NAME(wti->table_name, token);
-						if (!lower_the_name(GET_NAME(wti->table_name), conn, dquote))
+						if (!lower_the_name(GET_NAME(wti->table_name),
+											conn, ccsc, dquote))
 							unresolved_name = TRUE;
+						/* schema.function() names a function, not a table */
+						if ('(' == ptr[0])
+						{
+							MYLOG(0, "got srf? = '%s'\n", token);
+							NULL_THE_NAME(wti->schema_name);
+							NULL_THE_NAME(wti->table_name);
+							TI_no_updatable(wti);
+						}
 					}
 					in_dot = FALSE;
 					continue;
@@ -2066,6 +2296,14 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 						STRX_TO_NAME(wti->table_alias, token);
 						MYLOG(0, "alias for table '%s' is '%s'\n", PRINT_NAME(wti->table_name), PRINT_NAME(wti->table_alias));
 					}
+					/*
+					 * A column alias list, as in t x(k, c), renames the
+					 * columns of the table in order, so a name in the
+					 * select list is not the column of that name. USING
+					 * is not an alias, and its list names join columns.
+					 */
+					if ('(' == ptr[0] && (dquote || stricmp(token, "using")))
+						unresolved_name = TRUE;
 					in_table = FALSE;
 					if (delim == ',')
 					{
@@ -2170,8 +2408,9 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 	MYLOG(0, "--------------------------------------------\n");
 	MYLOG(0, "nfld=%d, ntab=%d\n", irdflds->nfields, stmt->ntab);
 	/*
-	 * A name the server folds differently can be another table or column,
-	 * so the parse must not look any table up.
+	 * A name the server reads differently, or a column renamed by an alias
+	 * list, can be another table or column, so the parse must not look any
+	 * table up.
 	 */
 	if (0 == stmt->ntab || unresolved_name)
 	{

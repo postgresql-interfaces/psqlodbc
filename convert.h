@@ -40,6 +40,7 @@ int		copy_statement_with_parameters(StatementClass *stmt, BOOL);
 SQLLEN		pg_hex2bin(const char *in, char *out, SQLLEN len);
 size_t		findTag(const char *str, int ccsc);
 BOOL		isEscapeStringStart(const char *str, size_t pos);
+size_t		literalContinues(const char *str, int ccsc);
 
 BOOL build_libpq_bind_params(StatementClass *stmt,
 						int *nParams, OID **paramTypes,

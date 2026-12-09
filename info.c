@@ -1614,7 +1614,7 @@ PGAPI_GetFunctions(HDBC hdbc,
 char *
 identifierEscape(const SQLCHAR *src, SQLLEN srclen, const ConnectionClass *conn, char *buf, size_t bufsize, BOOL double_quote)
 {
-	int	i, outlen;
+	int	i, outlen, complete;
 	UCHAR	tchar;
 	char	*dest = NULL, escape_ch = CC_get_escape(conn);
 	encoded_str	encstr;
@@ -1638,7 +1638,8 @@ MYLOG(0, "entering in=%.*s(" FORMAT_LEN ")\n", (int) srclen, src, srclen);
 		dest = malloc(bufsize);
 	}
 	if (!dest) return NULL;
-	encoded_str_constr(&encstr, conn->ccsc, (char *) src);
+	encoded_str_constr(&encstr, CC_get_client_encoding_code(conn),
+					   (char *) src);
 	outlen = 0;
 	{
 		/*
@@ -1650,12 +1651,15 @@ MYLOG(0, "entering in=%.*s(" FORMAT_LEN ")\n", (int) srclen, src, srclen);
 
 		if (double_quote && (size_t) outlen + reserve < bufsize)
 			dest[outlen++] = IDENTIFIER_QUOTE;
+		complete = outlen;
 		/*
 		 * src may be a counted string without a terminator, so fetch
 		 * the next byte only after checking i < srclen.
 		 */
 		for (i = 0; i < srclen && (size_t) outlen + 2 + reserve <= bufsize; i++)
 		{
+			if (ENCODE_STATUS(encstr) <= 1)
+				complete = outlen;	/* the next byte starts a character */
 			tchar = encoded_nextchar(&encstr);
 			if (MBCS_NON_ASCII(encstr))
 			{
@@ -1670,6 +1674,15 @@ MYLOG(0, "entering in=%.*s(" FORMAT_LEN ")\n", (int) srclen, src, srclen);
 				dest[outlen++] = tchar;
 			dest[outlen++] = tchar;
 		}
+		/*
+		 * A name cut inside a multibyte character, by its length or by
+		 * the end of the buffer, must not end the output: the server may
+		 * take the quote that follows as the rest of the character (it
+		 * does for BIG5) and read on into the query. Leave the unfinished
+		 * character out.
+		 */
+		if (ENCODE_STATUS(encstr) > 1)
+			outlen = complete;
 		if (double_quote)
 			dest[outlen++] = IDENTIFIER_QUOTE;
 		dest[outlen] = '\0';
@@ -1703,7 +1716,7 @@ simpleCatalogEscape(const SQLCHAR *src, SQLLEN srclen, const ConnectionClass *co
 static char	*
 adjustLikePattern(const SQLCHAR *src, int srclen, const ConnectionClass *conn)
 {
-	int	i, outlen;
+	int	i, outlen, complete;
 	UCHAR	tchar;
 	char	*dest = NULL, escape_in_literal = CC_get_escape(conn);
 	BOOL	escape_in = FALSE;
@@ -1717,11 +1730,14 @@ adjustLikePattern(const SQLCHAR *src, int srclen, const ConnectionClass *conn)
 	if (srclen < 0)
 		return dest;
 MYLOG(0, "entering in=%.*s(%d)\n", srclen, src, srclen);
-	encoded_str_constr(&encstr, conn->ccsc, (char *) src);
+	encoded_str_constr(&encstr, CC_get_client_encoding_code(conn),
+					   (char *) src);
 	dest = malloc(4 * srclen + 1);
 	if (!dest) return NULL;
-	for (i = 0, outlen = 0; i < srclen; i++)
+	for (i = 0, outlen = 0, complete = 0; i < srclen; i++)
 	{
+		if (ENCODE_STATUS(encstr) <= 1)
+			complete = outlen;	/* the next byte starts a character */
 		tchar = encoded_nextchar(&encstr);
 		if (MBCS_NON_ASCII(encstr))
 		{
@@ -1756,6 +1772,9 @@ MYLOG(0, "entering in=%.*s(%d)\n", srclen, src, srclen);
 		}
 		dest[outlen++] = tchar;
 	}
+	/* leave out a character cut at the end, as identifierEscape() does */
+	if (ENCODE_STATUS(encstr) > 1)
+		outlen = complete;
 	if (escape_in)
 	{
 		if (SEARCH_PATTERN_ESCAPE == escape_in_literal)
@@ -1773,8 +1792,13 @@ MYLOG(0, "leaving output=%s(%d)\n", dest, outlen);
 #define CSTR_FOREIGN_TABLE "FOREIGN TABLE"
 #define CSTR_MATVIEW "MATVIEW"
 
-CSTR	like_op_sp = "like ";
-CSTR	like_op_ext = "like E";
+/*
+ *	The operators are schema-qualified. pg_catalog has no ~~(name, name),
+ *	so for a bare LIKE on a name column the server would prefer such an
+ *	operator in another schema of the search_path to the built-in one.
+ */
+CSTR	like_op_sp = "operator(pg_catalog.~~) ";
+CSTR	like_op_ext = "operator(pg_catalog.~~) E";
 CSTR	eq_op_sp =	"operator(pg_catalog.=) ";
 CSTR	eq_op_ext =	"operator(pg_catalog.=) E";
 
@@ -1797,9 +1821,10 @@ static BOOL
 allow_public_schema(ConnectionClass *conn, const SQLCHAR *szSchemaName, SQLSMALLINT cbSchemaName)
 {
 	const char *user = CC_get_username(conn);
-	const char *curschema;
+	char	*curschema;
 	size_t	userlen = strlen(user);
 	size_t	schemalen;
+	BOOL	is_public;
 
 	if (NULL == szSchemaName)
 		return FALSE;
@@ -1825,7 +1850,137 @@ allow_public_schema(ConnectionClass *conn, const SQLCHAR *szSchemaName, SQLSMALL
 	if (curschema == NULL)
 		return FALSE;
 
-	return stricmp(curschema, (const char *) pubstr) == 0;
+	is_public = (stricmp(curschema, (const char *) pubstr) == 0);
+	free(curschema);
+	return is_public;
+}
+
+/*
+ *	Whether a relation, or with procedure a function or procedure, exists
+ *	under the schema and object names given; without an object name,
+ *	whether the schema exists.
+ *
+ *	A catalog function that found no rows searches once more under other
+ *	names: the lower-cased ones in the ANSI entry points, and the "public"
+ *	schema in place of the user's own in this file. That is meant for an
+ *	object that is not there under the names given. An object that is
+ *	there but has no primary key, no index, no privilege the user can
+ *	see, or a type the search leaves out also gives no rows, and they are
+ *	its answer: a second search would replace it with the rows of a
+ *	different object, which another user may have created. So the schema
+ *	and object names are changed for a second search only when this is
+ *	FALSE.
+ *
+ *	The ANSI entry points lower-case the catalog name, and SQLColumns,
+ *	SQLColumnPrivileges and SQLProcedureColumns the column name, and
+ *	search again with them whatever this returns. For an object that
+ *	exists, that search keeps the schema and object names given, so for
+ *	an object without a column or parameter of the name asked for, those
+ *	three can return the one whose name is its lower-case form.
+ *
+ *	The names are compared the way the searches compare them: as search
+ *	patterns unless PODBC_NOT_SEARCH_PATTERN is set. When an object but no
+ *	schema is named, the current schema is looked at, or every schema
+ *	with any_schema, for the searches that look at every schema. With
+ *	PODBC_SEARCH_PUBLIC_SCHEMA the "public" schema is looked at as well
+ *	where the search would go on to it, see allow_public_schema(). A query
+ *	that fails counts as TRUE, so that the caller keeps the result it has.
+ */
+BOOL
+PGAPI_CatalogObjectExists(HSTMT hstmt, BOOL procedure,
+						  const SQLCHAR * szSchemaName,
+						  SQLSMALLINT cbSchemaName,
+						  const SQLCHAR * szObjectName,
+						  SQLSMALLINT cbObjectName,
+						  BOOL any_schema, UWORD flag)
+{
+	StatementClass	*stmt = (StatementClass *) hstmt;
+	ConnectionClass	*conn = SC_get_conn(stmt);
+	PQExpBufferData	query = {0};
+	QResultClass	*res;
+	char	*escSchemaName, *escObjectName;
+	const char	*op_string;
+	BOOL	search_pattern = (0 == (flag & PODBC_NOT_SEARCH_PATTERN));
+	BOOL	exists = TRUE;
+
+	if (search_pattern)
+	{
+		escSchemaName = adjustLikePattern(szSchemaName, cbSchemaName, conn);
+		escObjectName = adjustLikePattern(szObjectName, cbObjectName, conn);
+	}
+	else
+	{
+		escSchemaName = simpleCatalogEscape(szSchemaName, cbSchemaName, conn);
+		escObjectName = simpleCatalogEscape(szObjectName, cbObjectName, conn);
+	}
+	op_string = gen_opestr(search_pattern ? likeop : eqop, conn);
+	initPQExpBuffer(&query);
+	if (!IS_VALID_NAME(escObjectName))
+		appendPQExpBufferStr(&query,
+			"select 1 from pg_catalog.pg_namespace n where true");
+	else if (procedure)
+		appendPQExpBuffer(&query, "select 1 from pg_catalog.pg_proc o,"
+			" pg_catalog.pg_namespace n"
+			" where n.oid operator(pg_catalog.=) o.pronamespace"
+			" and o.proname %s'%s'", op_string, escObjectName);
+	else
+		appendPQExpBuffer(&query, "select 1 from pg_catalog.pg_class o,"
+			" pg_catalog.pg_namespace n"
+			" where n.oid operator(pg_catalog.=) o.relnamespace"
+			" and o.relname %s'%s'", op_string, escObjectName);
+	if (any_schema)
+	{
+		if (IS_VALID_NAME(escSchemaName))
+			appendPQExpBuffer(&query, " and n.nspname %s'%s'",
+							  op_string, escSchemaName);
+	}
+	else
+		schema_appendPQExpBuffer1(&query, " and n.nspname %s'%.*s'",
+			op_string,
+			" and n.nspname operator(pg_catalog.=) pg_catalog.current_schema()",
+			escSchemaName, IS_VALID_NAME(escObjectName));
+	appendPQExpBufferStr(&query, " limit 1");
+	if (!PQExpBufferDataBroken(query))
+	{
+		res = CC_send_query(conn, query.data, NULL, READ_ONLY_QUERY, stmt);
+		if (QR_command_maybe_successful(res))
+			exists = (QR_get_num_total_tuples(res) > 0);
+		QR_Destructor(res);
+		termPQExpBuffer(&query);
+	}
+	if (escSchemaName)
+		free(escSchemaName);
+	if (escObjectName)
+		free(escObjectName);
+
+	if (!exists && (flag & PODBC_SEARCH_PUBLIC_SCHEMA) != 0 &&
+	    allow_public_schema(conn, szSchemaName, cbSchemaName))
+		exists = PGAPI_CatalogObjectExists(hstmt, procedure, pubstr, SQL_NTS,
+										   szObjectName, cbObjectName,
+										   any_schema, flag);
+	return exists;
+}
+
+/*
+ *	Whether the schema name s, of len bytes or SQL_NTS, fits a buffer of
+ *	buflen bytes with its terminator. A schema name cut to fit could be
+ *	the name of another schema, so one that does not fit is an error.
+ */
+static BOOL
+schema_name_fits(StatementClass *stmt, const char *func,
+				 const SQLCHAR *s, SQLLEN len, size_t buflen)
+{
+	size_t	length;
+
+	/* make_string() and schema_str() copy no name for another length */
+	if (NULL == s || (len < 0 && SQL_NTS != len))
+		return TRUE;
+	length = (SQL_NTS == len) ? strlen((const char *) s) : (size_t) len;
+	if (length < buflen)
+		return TRUE;
+	SC_set_error(stmt, STMT_INVALID_BUFFER_LENGTH,
+				 "The schema name is too long", func);
+	return FALSE;
 }
 
 /*
@@ -1844,6 +1999,52 @@ catalog_result_has_columns(StatementClass *stmt, StatementClass *cat_stmt, int n
 	if (res && QR_NumPublicResultCols(res) >= num_cols)
 		return TRUE;
 	SC_set_error(stmt, STMT_EXEC_ERROR, "Unexpected number of columns in the reply to a catalog query", func);
+	return FALSE;
+}
+
+/*
+ *	A name argument that ends inside a multibyte character of the client
+ *	encoding can't name an object, and it can't be written into a
+ *	literal: the server may take the closing quote as the rest of the
+ *	character (it does for BIG5) and read on into the query. Refuse it.
+ *	The scan stops at a NUL, because the query text ends there even when
+ *	the length counts further.
+ *
+ *	A name with a character that the server converts to a backslash, as
+ *	CC_has_backslash_character() finds, is refused as well. A search
+ *	pattern goes to LIKE, which takes a backslash as its escape character
+ *	whatever standard_conforming_strings is set to, so the check does not
+ *	depend on that setting.
+ */
+static BOOL
+catalog_name_is_writable(StatementClass *stmt, const SQLCHAR *name,
+						 SQLLEN len, const char *func)
+{
+	ConnectionClass	*conn = SC_get_conn(stmt);
+	encoded_str	encstr;
+	SQLLEN	i;
+
+	if (!name)
+		return TRUE;
+	if (SQL_NTS == len)
+		len = (SQLLEN) strlen((const char *) name);
+	encoded_str_constr(&encstr, CC_get_client_encoding_code(conn),
+					   (const char *) name);
+	for (i = 0; i < len && name[i]; i++)
+		encoded_nextchar(&encstr);
+	if (ENCODE_STATUS(encstr) <= 1)
+	{
+		if (!CC_has_backslash_character(conn, encstr.ccsc,
+										(const char *) name, (size_t) len))
+			return TRUE;
+		SC_set_error(stmt, STMT_EXEC_ERROR,
+					 "A name argument has a character that the server "
+					 "converts to a backslash", func);
+		return FALSE;
+	}
+	SC_set_error(stmt, STMT_EXEC_ERROR,
+				 "A name argument ends with an incomplete multibyte character",
+				 func);
 	return FALSE;
 }
 
@@ -1870,8 +2071,8 @@ PGAPI_Tables(HSTMT hstmt,
 	int		result_cols;
 	char		*tableType = NULL;
 	PQExpBufferData		tables_query = {0};
-	char		table_name[MAX_INFO_STRING],
-				table_owner[MAX_INFO_STRING],
+	char		table_name[TABLE_NAME_STORAGE_LEN + 1],
+				table_owner[SCHEMA_NAME_STORAGE_LEN + 1],
 				relkind_or_hasrules[MAX_INFO_STRING];
 #ifdef	HAVE_STRTOK_R
 	char		*last;
@@ -1914,6 +2115,11 @@ PGAPI_Tables(HSTMT hstmt,
 
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
 		return result;
+	if (!catalog_name_is_writable(stmt, szTableQualifier,
+								  cbTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szTableOwner, cbTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szTableName, cbTableName, func))
+		return SQL_ERROR;
 
 	conn = SC_get_conn(stmt);
 	ci = &(conn->connInfo);
@@ -2134,7 +2340,12 @@ retry_public_schema:
 	if ((res = SC_get_Result(tbl_stmt)) &&
 	    0 == QR_get_num_total_tuples(res))
 	{
-		if (allow_public_schema(conn, szSchemaName, cbSchemaName))
+		/* not when the schema or the table is there and filtered out */
+		if (allow_public_schema(conn, szSchemaName, cbSchemaName) &&
+		    !PGAPI_CatalogObjectExists(stmt, FALSE,
+									   szSchemaName, cbSchemaName,
+									   szTableName, cbTableName, FALSE,
+									   flag & PODBC_NOT_SEARCH_PATTERN))
 		{
 			szSchemaName = pubstr;
 			cbSchemaName = SQL_NTS;
@@ -2147,14 +2358,14 @@ retry_public_schema:
 		internal_asis_type = INTERNAL_ASIS_TYPE;
 #endif /* UNICODE_SUPPORT */
 	result = PGAPI_BindCol(tbl_stmt, 1, internal_asis_type,
-			table_name, MAX_INFO_STRING, &cbRelname);
+			table_name, sizeof(table_name), &cbRelname);
 	if (!SQL_SUCCEEDED(result))
 	{
 		goto cleanup;
 	}
 
 	result = PGAPI_BindCol(tbl_stmt, 2, internal_asis_type,
-						   table_owner, MAX_INFO_STRING, &cbSchName);
+						   table_owner, sizeof(table_owner), &cbSchName);
 	if (!SQL_SUCCEEDED(result))
 	{
 		goto cleanup;
@@ -2420,10 +2631,10 @@ PGAPI_Columns(HSTMT hstmt,
 	StatementClass *col_stmt = NULL;
 	PQExpBufferData		columns_query = {0};
 	RETCODE		ret = SQL_ERROR, result;
-	char		table_owner[MAX_INFO_STRING] = "",
-				table_name[MAX_INFO_STRING] = "",
-				field_name[MAX_INFO_STRING],
-				field_type_name[MAX_INFO_STRING];
+	char		table_owner[SCHEMA_NAME_STORAGE_LEN + 1] = "",
+				table_name[TABLE_NAME_STORAGE_LEN + 1] = "",
+				field_name[COLUMN_NAME_STORAGE_LEN + 1],
+				field_type_name[NAMESTORAGELEN + 1];
 	Int2		field_number, sqltype, concise_type,
 				result_cols;
 	Int4		mod_length,
@@ -2491,6 +2702,12 @@ PGAPI_Columns(HSTMT hstmt,
 
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
 		return result;
+	if (!catalog_name_is_writable(stmt, szTableQualifier,
+								  cbTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szTableOwner, cbTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szTableName, cbTableName, func) ||
+	    !catalog_name_is_writable(stmt, szColumnName, cbColumnName, func))
+		return SQL_ERROR;
 
 	conn = SC_get_conn(stmt);
 	ci = &(conn->connInfo);
@@ -2618,8 +2835,13 @@ retry_public_schema:
 	    (res = SC_get_Result(col_stmt)) &&
 	    0 == QR_get_num_total_tuples(res))
 	{
+		/* not when the table is there and has no such column */
 		if (!search_by_ids &&
-		    allow_public_schema(conn, szSchemaName, cbSchemaName))
+		    allow_public_schema(conn, szSchemaName, cbSchemaName) &&
+		    !PGAPI_CatalogObjectExists(stmt, FALSE,
+									   szSchemaName, cbSchemaName,
+									   szTableName, cbTableName, FALSE,
+									   flag & PODBC_NOT_SEARCH_PATTERN))
 		{
 			PGAPI_FreeStmt(col_stmt, SQL_DROP);
 			col_stmt = NULL;
@@ -2631,21 +2853,21 @@ retry_public_schema:
 	}
 
 	result = PGAPI_BindCol(col_stmt, 1, internal_asis_type,
-						   table_owner, MAX_INFO_STRING, NULL);
+						   table_owner, sizeof(table_owner), NULL);
 	if (!SQL_SUCCEEDED(result))
 	{
 		goto cleanup;
 	}
 
 	result = PGAPI_BindCol(col_stmt, 2, internal_asis_type,
-						   table_name, MAX_INFO_STRING, NULL);
+						   table_name, sizeof(table_name), NULL);
 	if (!SQL_SUCCEEDED(result))
 	{
 		goto cleanup;
 	}
 
 	result = PGAPI_BindCol(col_stmt, 3, internal_asis_type,
-						   field_name, MAX_INFO_STRING, NULL);
+						   field_name, sizeof(field_name), NULL);
 	if (!SQL_SUCCEEDED(result))
 	{
 		goto cleanup;
@@ -2659,7 +2881,7 @@ retry_public_schema:
 	}
 
 	result = PGAPI_BindCol(col_stmt, 5, internal_asis_type,
-						   field_type_name, MAX_INFO_STRING, NULL);
+						   field_type_name, sizeof(field_type_name), NULL);
 	if (!SQL_SUCCEEDED(result))
 	{
 		goto cleanup;
@@ -2916,7 +3138,8 @@ MYLOG(0, " and the data=%s\n", attdef);
 					if (!setIdentity &&
 					    CC_fake_mss(conn))
 					{
-						char	tmp[256];
+						char	tmp[sizeof(field_type_name) +
+									sizeof(" identity")];
 
 						SPRINTF_FIXED(tmp, "%s identity", field_type_name);
 						set_tuplefield_string(&tuple[COLUMNS_TYPE_NAME], tmp);
@@ -3171,6 +3394,11 @@ PGAPI_SpecialColumns(HSTMT hstmt,
 
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
 		return result;
+	if (!catalog_name_is_writable(stmt, szTableQualifier,
+								  cbTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szTableOwner, cbTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szTableName, cbTableName, func))
+		return SQL_ERROR;
 	conn = SC_get_conn(stmt);
 	env = CC_get_env(conn);
 	is_ODBC2 = EN_is_odbc2(env);
@@ -3450,7 +3678,7 @@ PGAPI_Statistics(HSTMT hstmt,
 	 * in pg_get_indexdef(), where 0 returns NULL rather than naming
 	 * another index.
 	 */
-	char		index_name[MAX_INFO_STRING] = "";
+	char		index_name[TABLE_NAME_STORAGE_LEN + 1] = "";
 	short		fields_vector[INDEX_KEYS_STORAGE_COUNT + 1] = {0};
 	short		indopt_vector[INDEX_KEYS_STORAGE_COUNT + 1] = {0};
 	char		isunique[10] = "",
@@ -3463,8 +3691,8 @@ PGAPI_Statistics(HSTMT hstmt,
 	TupleField	*tuple;
 	int			i;
 	StatementClass *col_stmt = NULL, *indx_stmt = NULL;
-	char		column_name[MAX_INFO_STRING],
-			table_schemaname[MAX_INFO_STRING],
+	char		column_name[COLUMN_NAME_STORAGE_LEN + 1],
+			table_schemaname[SCHEMA_NAME_STORAGE_LEN + 1],
 				relhasrules[10];
 	struct columns_idx {
 		int	pnum;
@@ -3503,6 +3731,11 @@ PGAPI_Statistics(HSTMT hstmt,
 
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
 		return result;
+	if (!catalog_name_is_writable(stmt, szTableQualifier,
+								  cbTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szTableOwner, cbTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szTableName, cbTableName, func))
+		return SQL_ERROR;
 
 	table_name = make_string(szTableName, cbTableName, NULL, 0);
 	if (!table_name)
@@ -3556,8 +3789,17 @@ PGAPI_Statistics(HSTMT hstmt,
 	szSchemaName = szTableOwner;
 	cbSchemaName = cbTableOwner;
 
+	/*
+	 * Without a schema name the current one is meant. PGAPI_Columns() has
+	 * the server compare against current_schema() then, and the schema of
+	 * the table it found is taken from its result below.
+	 */
 	table_schemaname[0] = '\0';
-	schema_str(table_schemaname, sizeof(table_schemaname), szSchemaName, cbSchemaName, TABLE_IS_VALID(szTableName, cbTableName), conn);
+	if (!schema_name_fits(stmt, func, szSchemaName, cbSchemaName,
+						  sizeof(table_schemaname)))
+		goto cleanup;
+	make_string(szSchemaName, cbSchemaName, table_schemaname,
+				sizeof(table_schemaname));
 
 	/*
 	 * we need to get a list of the field names first, so we can return
@@ -3692,7 +3934,7 @@ PGAPI_Statistics(HSTMT hstmt,
 
 	/* bind the index name column */
 	result = PGAPI_BindCol(indx_stmt, 1, internal_asis_type,
-						   index_name, MAX_INFO_STRING, &index_name_len);
+						   index_name, sizeof(index_name), &index_name_len);
 	if (!SQL_SUCCEEDED(result))
 	{
 		goto cleanup;
@@ -3886,7 +4128,9 @@ PGAPI_Statistics(HSTMT hstmt,
 
 					QResultClass *res;
 
-					SPRINTF_FIXED(cmd, "select pg_get_indexdef(%u, %d, true)", ioid, i);
+					SPRINTF_FIXED(cmd,
+						"select pg_catalog.pg_get_indexdef(%u, %d, true)",
+						ioid, i);
 					res = CC_send_query(conn, cmd, NULL, READ_ONLY_QUERY, stmt);
 					if (QR_command_maybe_successful(res))
 						set_tuplefield_string(&tuple[STATS_COLUMN_NAME], QR_get_value_backend_text(res, 0, 0));
@@ -4016,6 +4260,12 @@ PGAPI_ColumnPrivileges(HSTMT hstmt,
 
 	if (SC_initialize_and_recycle(stmt) != SQL_SUCCESS)
 		return SQL_ERROR;
+	if (!catalog_name_is_writable(stmt, szTableQualifier,
+								  cbTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szTableOwner, cbTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szTableName, cbTableName, func) ||
+	    !catalog_name_is_writable(stmt, szColumnName, cbColumnName, func))
+		return SQL_ERROR;
 	escSchemaName = simpleCatalogEscape(szTableOwner, cbTableOwner, conn);
 	escTableName = simpleCatalogEscape(szTableName, cbTableName, conn);
 	search_pattern = (0 == (flag & PODBC_NOT_SEARCH_PATTERN));
@@ -4113,7 +4363,7 @@ PGAPI_PrimaryKeys(HSTMT hstmt,
 	 * These are filled by a fetch below; a NULL or missing column leaves
 	 * the buffer untouched, so keep them and their indicators defined.
 	 */
-	char		attname[MAX_INFO_STRING] = "";
+	char		attname[COLUMN_NAME_STORAGE_LEN + 1] = "";
 	SQLLEN		attname_len = SQL_NULL_DATA;
 	char		*pktab = NULL, *pktbname;
 	char		pkscm[SCHEMA_NAME_STORAGE_LEN + 1] = "";
@@ -4143,6 +4393,11 @@ PGAPI_PrimaryKeys(HSTMT hstmt,
 
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
 		return result;
+	if (!catalog_name_is_writable(stmt, szTableQualifier,
+								  cbTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szTableOwner, cbTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szTableName, cbTableName, func))
+		return SQL_ERROR;
 
 	if (res = QR_Constructor(), !res)
 	{
@@ -4211,21 +4466,10 @@ retry_public_schema:
 		if (escSchemaName)
 			free(escSchemaName);
 		escSchemaName = simpleCatalogEscape(szSchemaName, cbSchemaName, conn);
-		/*
-		 * Without a schema, use the current one, as schema_str() does. It
-		 * comes from the server as is, so escape it like a given schema.
-		 */
-		if ((NULL == escSchemaName || '\0' == escSchemaName[0]) &&
-			TABLE_IS_VALID(szTableName, cbTableName))
-		{
-			if (escSchemaName)
-				free(escSchemaName);
-			escSchemaName = simpleCatalogEscape((const SQLCHAR *) CC_get_current_schema(conn), SQL_NTS, conn);
-		}
 	}
 
 	result = PGAPI_BindCol(tbl_stmt, 1, internal_asis_type,
-						   attname, MAX_INFO_STRING, &attname_len);
+						   attname, sizeof(attname), &attname_len);
 	if (!SQL_SUCCEEDED(result))
 	{
 		goto cleanup;
@@ -4274,10 +4518,17 @@ retry_public_schema:
 					" pg_catalog.pg_index i, pg_catalog.pg_namespace n"
 					", pg_catalog.pg_class ic");
 				if (0 == reloid)
+				{
 					appendPQExpBuffer(&tables_query,
 					" where tc.relname %s'%s'"
-					" AND n.nspname %s'%s'"
-					, eq_string, escTableName, eq_string, escSchemaName ? escSchemaName : "");
+					, eq_string, escTableName);
+					/* without a schema name, the current schema's table */
+					schema_appendPQExpBuffer1(&tables_query,
+					" AND n.nspname %s'%.*s'", eq_string,
+					" AND n.nspname operator(pg_catalog.=)"
+					" pg_catalog.current_schema()",
+					escSchemaName, TRUE);
+				}
 				else
 					appendPQExpBuffer(&tables_query, " where tc.oid operator(pg_catalog.=) %u", reloid);
 
@@ -4310,7 +4561,6 @@ retry_public_schema:
 					", pg_catalog.pg_class tc"
 					" where ic.relname %s'%s_pkey'"
 					" AND tc.relname %s'%s'"
-					" AND n.nspname %s'%s'"
 					" AND ic.oid operator(pg_catalog.=) i.indexrelid"
 					" AND tc.oid operator(pg_catalog.=) i.indrelid"
 					" AND n.oid operator(pg_catalog.=) ic.relnamespace"
@@ -4320,7 +4570,13 @@ retry_public_schema:
 					" AND ta.attrelid operator(pg_catalog.=) i.indrelid"
 					" AND ta.attnum operator(pg_catalog.=) i.indkey[ia.attnum-1]"
 					" AND (NOT ta.attisdropped)"
-					" AND (NOT ia.attisdropped)", eq_string, escTableName, eq_string, escTableName, eq_string, escSchemaName ? escSchemaName : "");
+					" AND (NOT ia.attisdropped)", eq_string, escTableName,
+					eq_string, escTableName);
+				schema_appendPQExpBuffer1(&tables_query,
+					" AND n.nspname %s'%.*s'", eq_string,
+					" AND n.nspname operator(pg_catalog.=)"
+					" pg_catalog.current_schema()",
+					escSchemaName, TRUE);
 				if (PG_VERSION_GE(conn, 11.0))
 					appendPQExpBufferStr(&tables_query,
 					" AND ia.attnum operator(pg_catalog.<=) i.indnkeyatts");
@@ -4352,8 +4608,13 @@ retry_public_schema:
 	/* If not found */
 	if (SQL_NO_DATA_FOUND == result)
 	{
+		/* not when the table is there and has no primary key */
 		if (0 == reloid &&
-		    allow_public_schema(conn, szSchemaName, cbSchemaName))
+		    allow_public_schema(conn, szSchemaName, cbSchemaName) &&
+		    !PGAPI_CatalogObjectExists(stmt, FALSE,
+									   szSchemaName, cbSchemaName,
+									   szTableName, cbTableName, FALSE,
+									   PODBC_NOT_SEARCH_PATTERN))
 		{
 			szSchemaName = pubstr;
 			cbSchemaName = SQL_NTS;
@@ -4615,7 +4876,7 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 				del_rule_type = 0;
 	SQLSMALLINT	internal_asis_type = SQL_C_CHAR;
 	SQLSMALLINT	defer_type;
-	char		pkey[MAX_INFO_STRING];
+	char		pkey[COLUMN_NAME_STORAGE_LEN + 1];
 	Int2		result_cols;
 	UInt4		relid1, relid2;
 	const char *eq_string;
@@ -4624,6 +4885,15 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
 		return result;
+	if (!catalog_name_is_writable(stmt, szPkTableQualifier,
+								  cbPkTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szPkTableOwner, cbPkTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szPkTableName, cbPkTableName, func) ||
+	    !catalog_name_is_writable(stmt, szFkTableQualifier,
+								  cbFkTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szFkTableOwner, cbFkTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szFkTableName, cbFkTableName, func))
+		return SQL_ERROR;
 
 	if (res = QR_Constructor(), !res)
 	{
@@ -4705,6 +4975,9 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 
 		MYLOG(0, " Foreign Key Case #2\n");
 		escFkTableName = simpleCatalogEscape((SQLCHAR *) fk_table_needed, SQL_NTS, conn);
+		if (!schema_name_fits(stmt, func, szFkTableOwner, cbFkTableOwner,
+							  sizeof(schema_needed)))
+			goto cleanup;
 		schema_str(schema_needed, sizeof(schema_needed), szFkTableOwner, cbFkTableOwner, TABLE_IS_VALID(szFkTableName, cbFkTableName), conn);
 		escSchemaName = simpleCatalogEscape((SQLCHAR *) schema_needed, SQL_NTS, conn);
 		printfPQExpBuffer(&tables_query, "SELECT	pt.tgargs, "
@@ -4736,10 +5009,10 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 			"AND ((pc.relname %s'%s') "
 			"AND (pn1.oid operator(pg_catalog.=) pc.relnamespace) "
 			"AND (pn1.nspname %s'%s') "
-			"AND (pp.proname LIKE '%%ins') "
-			"AND (pp1.proname LIKE '%%upd') "
-			"AND (pp1.proname not LIKE '%%check%%') "
-			"AND (pp2.proname LIKE '%%del') "
+			"AND (pp.proname operator(pg_catalog.~~) '%%ins') "
+			"AND (pp1.proname operator(pg_catalog.~~) '%%upd') "
+			"AND (pp1.proname operator(pg_catalog.!~~) '%%check%%') "
+			"AND (pp2.proname operator(pg_catalog.~~) '%%del') "
 			"AND (pt1.tgrelid operator(pg_catalog.=) pt.tgconstrrelid) "
 			"AND (pt1.tgconstrname operator(pg_catalog.=) pt.tgconstrname) "
 			"AND (pt2.tgrelid operator(pg_catalog.=) pt.tgconstrrelid) "
@@ -5035,6 +5308,9 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 		char	*escSchemaName;
 
 		escPkTableName = simpleCatalogEscape((SQLCHAR *) pk_table_needed, SQL_NTS, conn);
+		if (!schema_name_fits(stmt, func, szPkTableOwner, cbPkTableOwner,
+							  sizeof(schema_needed)))
+			goto cleanup;
 		schema_str(schema_needed, sizeof(schema_needed), szPkTableOwner, cbPkTableOwner, TABLE_IS_VALID(szPkTableName, cbPkTableName), conn);
 		escSchemaName = simpleCatalogEscape((SQLCHAR *) schema_needed, SQL_NTS, conn);
 		printfPQExpBuffer(&tables_query, "SELECT	pt.tgargs, "
@@ -5062,19 +5338,19 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 			"	AND pc.relnamespace operator(pg_catalog.=) pn.oid "
 			"	AND pt.tgconstrrelid operator(pg_catalog.=) pc.oid "
 			"	AND pp.oid operator(pg_catalog.=) pt.tgfoid "
-			"	AND pp.proname Like '%%ins' "
+			"	AND pp.proname operator(pg_catalog.~~) '%%ins' "
 			"	AND pt1.tgconstrname operator(pg_catalog.=) pt.tgconstrname "
 			"	AND pt1.tgconstrrelid operator(pg_catalog.=) pt.tgrelid "
 			"	AND pt1.tgrelid operator(pg_catalog.=) pc.oid "
 			"	AND pc1.oid operator(pg_catalog.=) pt.tgrelid "
 			"	AND pp1.oid operator(pg_catalog.=) pt1.tgfoid "
-			"	AND pp1.proname like '%%upd' "
-			"	AND (pp1.proname not like '%%check%%') "
+			"	AND pp1.proname operator(pg_catalog.~~) '%%upd' "
+			"	AND (pp1.proname operator(pg_catalog.!~~) '%%check%%') "
 			"	AND pt2.tgconstrname operator(pg_catalog.=) pt.tgconstrname "
 			"	AND pt2.tgconstrrelid operator(pg_catalog.=) pt.tgrelid "
 			"	AND pt2.tgrelid operator(pg_catalog.=) pc.oid "
 			"	AND pp2.oid operator(pg_catalog.=) pt2.tgfoid "
-			"	AND pp2.proname Like '%%del' "
+			"	AND pp2.proname operator(pg_catalog.~~) '%%del' "
 			"	AND pn1.oid operator(pg_catalog.=) pc1.relnamespace "
 			" order by pt.tgconstrname",
 			eq_string, escPkTableName, eq_string, escSchemaName);
@@ -5456,6 +5732,12 @@ PGAPI_ProcedureColumns(HSTMT hstmt,
 
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
 		return result;
+	if (!catalog_name_is_writable(stmt, szProcQualifier,
+								  cbProcQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szProcOwner, cbProcOwner, func) ||
+	    !catalog_name_is_writable(stmt, szProcName, cbProcName, func) ||
+	    !catalog_name_is_writable(stmt, szColumnName, cbColumnName, func))
+		return SQL_ERROR;
 	search_pattern = (0 == (flag & PODBC_NOT_SEARCH_PATTERN));
 	if (search_pattern)
 	{
@@ -5868,6 +6150,11 @@ PGAPI_Procedures(HSTMT hstmt,
 
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
 		return result;
+	if (!catalog_name_is_writable(stmt, szProcQualifier,
+								  cbProcQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szProcOwner, cbProcOwner, func) ||
+	    !catalog_name_is_writable(stmt, szProcName, cbProcName, func))
+		return SQL_ERROR;
 
 	search_pattern = (0 == (flag & PODBC_NOT_SEARCH_PATTERN));
 	if (search_pattern)
@@ -5892,7 +6179,8 @@ PGAPI_Procedures(HSTMT hstmt,
 	" proname as " "PROCEDURE_NAME" ", ''::varchar as " "NUM_INPUT_PARAMS" ","
 	   " ''::varchar as " "NUM_OUTPUT_PARAMS" ", ''::varchar as " "NUM_RESULT_SETS" ","
 	   " ''::varchar as " "REMARKS" ","
-	   " case when prorettype = 0 then 1::int2 else 2::int2 end"
+	   " case when prorettype operator(pg_catalog.=) 0"
+	   " then 1::int2 else 2::int2 end"
 	   " as "		  "PROCEDURE_TYPE" " from pg_catalog.pg_namespace,"
 	   " pg_catalog.pg_proc"
 	  " where pg_proc.pronamespace = pg_namespace.oid");
@@ -6026,6 +6314,11 @@ PGAPI_TablePrivileges(HSTMT hstmt,
 	MYLOG(0, "entering... scnm=%p len-%d\n", szTableOwner, cbTableOwner);
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
 		return result;
+	if (!catalog_name_is_writable(stmt, szTableQualifier,
+								  cbTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szTableOwner, cbTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szTableName, cbTableName, func))
+		return SQL_ERROR;
 
 	/*
 	 * a statement is actually executed, so we'll have to do this
@@ -6359,6 +6652,15 @@ PGAPI_ForeignKeys_new(HSTMT hstmt,
 
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
 		return result;
+	if (!catalog_name_is_writable(stmt, szPkTableQualifier,
+								  cbPkTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szPkTableOwner, cbPkTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szPkTableName, cbPkTableName, func) ||
+	    !catalog_name_is_writable(stmt, szFkTableQualifier,
+								  cbFkTableQualifier, func) ||
+	    !catalog_name_is_writable(stmt, szFkTableOwner, cbFkTableOwner, func) ||
+	    !catalog_name_is_writable(stmt, szFkTableName, cbFkTableName, func))
+		return SQL_ERROR;
 
 	schema_needed[0] = '\0';
 #define	return	DONT_CALL_RETURN_FROM_HERE???
@@ -6376,7 +6678,11 @@ PGAPI_ForeignKeys_new(HSTMT hstmt,
 	{
 		MYLOG(0, " Foreign Key Case #2\n");
 		escTableName = simpleCatalogEscape((SQLCHAR *) fk_table_needed, SQL_NTS, conn);
-		schema_str(schema_needed, sizeof(schema_needed), szFkTableOwner, cbFkTableOwner, TABLE_IS_VALID(szFkTableName, cbFkTableName), conn);
+		if (!schema_name_fits(stmt, func, szFkTableOwner, cbFkTableOwner,
+							  sizeof(schema_needed)))
+			goto cleanup;
+		make_string(szFkTableOwner, cbFkTableOwner, schema_needed,
+					sizeof(schema_needed));
 		relqual = "\n   and  conrelid = c.oid";
 	}
 	/*
@@ -6387,7 +6693,11 @@ PGAPI_ForeignKeys_new(HSTMT hstmt,
 	else if (NULL != pk_table_needed)
 	{
 		escTableName = simpleCatalogEscape((SQLCHAR *) pk_table_needed, SQL_NTS, conn);
-		schema_str(schema_needed, sizeof(schema_needed), szPkTableOwner, cbPkTableOwner, TABLE_IS_VALID(szPkTableName, cbPkTableName), conn);
+		if (!schema_name_fits(stmt, func, szPkTableOwner, cbPkTableOwner,
+							  sizeof(schema_needed)))
+			goto cleanup;
+		make_string(szPkTableOwner, cbPkTableOwner, schema_needed,
+					sizeof(schema_needed));
 		relqual = "\n   and  confrelid = c.oid";
 	}
 	else
@@ -6465,7 +6775,8 @@ PGAPI_ForeignKeys_new(HSTMT hstmt,
 		"\n from"
 		"\n ((((((("
 		" (select cn.oid, conrelid, conkey, confrelid, confkey"
-		",\n	 generate_series(array_lower(conkey, 1), array_upper(conkey, 1)) as i"
+		",\n	 pg_catalog.generate_series(pg_catalog.array_lower(conkey, 1),"
+		" pg_catalog.array_upper(conkey, 1)) as i"
 		",\n	 confupdtype, confdeltype, conname"
 		",\n	 condeferrable, condeferred"
 		"\n  from pg_catalog.pg_constraint cn"
@@ -6474,25 +6785,6 @@ PGAPI_ForeignKeys_new(HSTMT hstmt,
 		"\n  where contype operator(pg_catalog.=) 'f' %s"
 		"\n   and  relname %s'%s'"
 		"\n   and  n.oid operator(pg_catalog.=) c.relnamespace"
-		"\n   and  n.nspname %s'%s'"
-		"\n ) ref"
-		"\n inner join pg_catalog.pg_class c1"
-		"\n  on c1.oid operator(pg_catalog.=) ref.conrelid)"
-		"\n inner join pg_catalog.pg_namespace n1"
-		"\n  on  n1.oid operator(pg_catalog.=) c1.relnamespace)"
-		"\n inner join pg_catalog.pg_attribute a1"
-		"\n  on  a1.attrelid operator(pg_catalog.=) c1.oid"
-		"\n  and  a1.attnum operator(pg_catalog.=) conkey[i])"
-		"\n inner join pg_catalog.pg_class c2"
-		"\n  on  c2.oid operator(pg_catalog.=) ref.confrelid)"
-		"\n inner join pg_catalog.pg_namespace n2"
-		"\n  on  n2.oid operator(pg_catalog.=) c2.relnamespace)"
-		"\n inner join pg_catalog.pg_attribute a2"
-		"\n  on  a2.attrelid operator(pg_catalog.=) c2.oid"
-		"\n  and  a2.attnum operator(pg_catalog.=) confkey[i])"
-		"\n left outer join pg_catalog.pg_constraint cn"
-		"\n  on cn.conrelid operator(pg_catalog.=) ref.confrelid"
-		"\n  and cn.contype operator(pg_catalog.=) 'p')"
 		, catName
 		, scmName1
 		, catName
@@ -6511,8 +6803,35 @@ PGAPI_ForeignKeys_new(HSTMT hstmt,
 		, SQL_INITIALLY_IMMEDIATE
 		, SQL_NOT_DEFERRABLE
 		, relqual
-		, eq_string, escTableName
-		, eq_string, escSchemaName);
+		, eq_string, escTableName);
+	/*
+	 * Without a schema name the current one is meant. The server compares
+	 * against current_schema() then, as for the other catalog functions.
+	 */
+	schema_appendPQExpBuffer1(&tables_query,
+		"\n   and  n.nspname %s'%.*s'", eq_string,
+		"\n   and  n.nspname operator(pg_catalog.=)"
+		" pg_catalog.current_schema()",
+		escSchemaName, TRUE);
+	appendPQExpBufferStr(&tables_query,
+		"\n ) ref"
+		"\n inner join pg_catalog.pg_class c1"
+		"\n  on c1.oid operator(pg_catalog.=) ref.conrelid)"
+		"\n inner join pg_catalog.pg_namespace n1"
+		"\n  on  n1.oid operator(pg_catalog.=) c1.relnamespace)"
+		"\n inner join pg_catalog.pg_attribute a1"
+		"\n  on  a1.attrelid operator(pg_catalog.=) c1.oid"
+		"\n  and  a1.attnum operator(pg_catalog.=) conkey[i])"
+		"\n inner join pg_catalog.pg_class c2"
+		"\n  on  c2.oid operator(pg_catalog.=) ref.confrelid)"
+		"\n inner join pg_catalog.pg_namespace n2"
+		"\n  on  n2.oid operator(pg_catalog.=) c2.relnamespace)"
+		"\n inner join pg_catalog.pg_attribute a2"
+		"\n  on  a2.attrelid operator(pg_catalog.=) c2.oid"
+		"\n  and  a2.attnum operator(pg_catalog.=) confkey[i])"
+		"\n left outer join pg_catalog.pg_constraint cn"
+		"\n  on cn.conrelid operator(pg_catalog.=) ref.confrelid"
+		"\n  and cn.contype operator(pg_catalog.=) 'p')");
 
 	free(escSchemaName);
 	if (NULL != pk_table_needed &&

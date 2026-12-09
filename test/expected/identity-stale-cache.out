@@ -1,0 +1,11 @@
+connected
+Result set metadata:
+id: INTEGER(10) digits: 0, not nullable
+t: LONGVARCHAR(8190) digits: 0, nullable
+Result set:
+200
+Result set:
+300
+Result set:
+300	unqualified name
+disconnecting

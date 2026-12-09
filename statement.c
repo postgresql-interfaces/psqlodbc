@@ -1389,7 +1389,16 @@ SC_scanQueryAndCountParams(const char *query, const ConnectionClass *conn,
 			else if (tchar == escape_in_literal)
 				in_escape = TRUE;
 			else if (tchar == LITERAL_QUOTE)
-				in_literal = FALSE;
+			{
+				/* a doubled or continued literal goes on at another quote */
+				size_t	contlen = literalContinues(
+					(const char *) ENCODE_PTR(encstr), encstr.ccsc);
+
+				if (contlen > 0)
+					encoded_position_shift(&encstr, contlen);
+				else
+					in_literal = FALSE;
+			}
 		}
 		else if (in_dquote_identifier)
 		{
@@ -2806,7 +2815,7 @@ MYLOG(DETAIL_LOG_LEVEL, "!!SC_fetch return =%d\n", ret);
 
 		if (ci->fetch_refcursors)
 		{
-			char			fetch[128];
+			char			fetch[REFCURSOR_FETCH_LEN];
 			QResultClass 	*last = NULL, *res;
 			BOOL			refcursor_found = FALSE;
 
@@ -2840,11 +2849,26 @@ MYLOG(DETAIL_LOG_LEVEL, "!!SC_fetch return =%d\n", ret);
 						break;
 					}
 
-					SC_set_fetchcursor(self);
 					qi.result_in = NULL;
 					qi.cursor = SC_cursor_name(self);
 					qi.fetch_size = qi.row_size = ci->drivers.fetch_max;
-					SPRINTF_FIXED(fetch, "fetch " FORMAT_LEN " in \"%s\"", qi.fetch_size, SC_cursor_name(self));
+					/*
+					 * Nor may the name be cut short. Unlike a name set with
+					 * SQLSetCursorName() it has no length limit, and one
+					 * that doesn't fit loses its closing quote, here and in
+					 * the DECLARE of the next execution, so that the text
+					 * after it is read as part of the name.
+					 */
+					if (SPRINTF_FIXED(fetch, "fetch " FORMAT_LEN " in \"%s\"",
+									  qi.fetch_size, SC_cursor_name(self)) >=
+						(int) sizeof(fetch))
+					{
+						NULL_THE_NAME(self->cursor_name);
+						SC_set_error(self, STMT_INVALID_CURSOR_NAME,
+									 "Refcursor name is too long", func);
+						break;
+					}
+					SC_set_fetchcursor(self);
 					res = CC_send_query(conn, fetch, &qi, qflag | READ_ONLY_QUERY, SC_get_ancestor(self));
 					if (NULL != res)
 					{

@@ -1,0 +1,16 @@
+connected
+SQLTables: planted / orders
+SQLColumns: orders / note
+SQLColumnPrivileges: orders / note
+SQLTablePrivileges: planted / orders
+SQLPrimaryKeys: orders / id
+SQLSpecialColumns: id / int4
+SQLStatistics: orders_pkey / id, orders_note_idx / lower(note)
+SQLForeignKeys: orders / order_lines
+SQLProcedures: order_count / 2
+SQLProcedureColumns: order_count / , order_count / a
+SQLProcedures, names as identifiers: order_count / 2
+SELECT id, note FROM tickets: open
+SELECT id, note FROM tickets: open
+planted objects called: none
+disconnecting

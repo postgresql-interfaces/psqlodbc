@@ -27,6 +27,36 @@ Result set:
 1
 Result set:
 1	case-sensitive name
+# of rows inserted: 1
+Result set:
+NULL
+Result set:
+1	leading underscore
+# of rows inserted: 1
+Result set:
+NULL
+Result set:
+1	spaces around the dot
+# of rows inserted: 1
+Result set:
+NULL
+Result set:
+1	comment in the name
+# of rows inserted: 1
+Result set:
+NULL
+Result set:
+1
+# of rows inserted: 1
+Result set:
+1
+Result set:
+0
+# of rows inserted: 1
+Result set:
+1
+Result set:
+0
 Result set:
 NULL
 # of result cols: 1

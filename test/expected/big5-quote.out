@@ -1,0 +1,68 @@
+connected
+disconnecting
+connected
+disconnecting
+connected
+
+Parameter of BIG5 characters
+Result set:
+1
+
+Parameter with a quote after a BIG5 character
+Result set:
+
+Parameter with a quote after a BIG5 lead byte
+Result set:
+
+Parameter that ends with a BIG5 lead byte
+failed
+HY000=The parameter value ends with an incomplete multibyte character
+
+Comment that ends with a BIG5 lead byte after a constant
+parameter markers: 0
+Result set:
+x ? 
+parameter markers: 1
+Result set:
+x	v
+
+Table name with a quote after a BIG5 character
+Result set:
+Result set:
+
+Table name with a quote after a BIG5 lead byte
+Result set:
+Result set:
+
+Schema name that ends with a BIG5 lead byte
+failed
+HY000=A name argument ends with an incomplete multibyte character
+failed
+HY000=A name argument ends with an incomplete multibyte character
+
+Schema name with a NUL after a BIG5 lead byte
+failed
+HY000=A name argument ends with an incomplete multibyte character
+
+Cursor name of BIG5 characters
+cursor name accepted
+
+Cursor name that ends with a BIG5 lead byte
+failed
+34000=Cursor name ends with an incomplete multibyte character
+
+Schema name that the driver cuts after a BIG5 lead byte
+Result set:
+
+Tables created by the values
+Result set:
+disconnecting
+
+Cursor name that ends with a BIG5 lead byte after the encoding changes to BIG5
+connected
+cursor name accepted in SQL_ASCII
+failed
+34000=Cursor name ends with an incomplete multibyte character
+disconnecting
+connected
+disconnecting

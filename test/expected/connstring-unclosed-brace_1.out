@@ -1,0 +1,16 @@
+closed: connected, application_name=[]
+unclosed: rejected
+08001=Connection string parse error
+unclosed after escaped brace: rejected
+08001=Connection string parse error
+closed last value: connected, application_name=[kept]
+unclosed last value: rejected
+08001=Connection string parse error
+unclosed last value after escaped brace: rejected
+08001=Connection string parse error
+text after the closing brace of the last value: rejected
+01S00=[Microsoft][ODBC Driver Manager] Invalid connection string attribute
+blank after the closing brace of the last value: connected, application_name=[kept]
+newline after the closing brace of the last value: connected, application_name=[kept]
+NUL in a braced value: rejected
+08001=Connection string parse error

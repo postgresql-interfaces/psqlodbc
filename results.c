@@ -26,6 +26,7 @@
 #include "bind.h"
 #include "qresult.h"
 #include "convert.h"
+#include "multibyte.h"
 #include "pgtypes.h"
 
 #include <stdio.h>
@@ -2353,27 +2354,44 @@ MYLOG(DETAIL_LOG_LEVEL, "[%d,%d] %s copied\n", i / num_fields, i % num_fields, (
 	return i;
 }
 
+/*
+ * The error for a row whose tableoid ti_quote() does not find among the
+ * cursor's table and its descendants.
+ */
+#define	ROW_TABLE_NOT_FOUND	\
+	"The table of the row was not found among the cursor's table" \
+	" and its descendants"
+
+/*
+ * Write the quoted name of the table that a positioned operation on a row
+ * of stmt goes to into buf. tableoid is the row's tableoid, or 0 for the
+ * cursor's table. A table with children returns NULL when the lookup does
+ * not find tableoid among the cursor's table and its descendants, so that
+ * the caller fails instead of sending a statement without a table name.
+ */
 static const char *
 ti_quote(StatementClass *stmt, OID tableoid, char *buf, int buf_size)
 {
 	TABLE_INFO	*ti = stmt->ti[0];
-	pgNAME		rNAME;
 
 	if (0 == tableoid || !TI_has_subclass(ti))
 		return quote_table(ti->schema_name, ti->table_name, buf, buf_size);
-	else if (NAME_IS_VALID(rNAME = TI_From_IH(ti, tableoid)))
-		return SAFE_NAME(rNAME);
 	else
 	{
 		char	query[600];
 		QResultClass	*res;
-		char	*ret = "";
+		const char	*ret = NULL;
 
 		/*
 		 * tableoid was read from the fetched row. Accept it only when
 		 * it names the cursor's table or one of its descendants, so a
 		 * row from elsewhere can't steer a positioned UPDATE/DELETE to
 		 * another table.
+		 *
+		 * The name is looked up each time and never kept. The child
+		 * can be renamed, detached or dropped while the cursor is
+		 * open, and a name remembered from an earlier row would then
+		 * refer to whatever relation has taken it since.
 		 */
 		if (0 != ti->table_oid)
 			SPRINTF_FIXED(query,
@@ -2397,7 +2415,6 @@ ti_quote(StatementClass *stmt, OID tableoid, char *buf, int buf_size)
 			SET_NAME_DIRECTLY(schema_name, QR_get_value_backend_text(res, 0, 1));
 			SET_NAME_DIRECTLY(table_name, QR_get_value_backend_text(res, 0, 0));
 			ret = quote_table(schema_name, table_name, buf, buf_size);
-			TI_Ins_IH(ti, tableoid, ret);
 		}
 		QR_Destructor(res);
 		return ret;
@@ -2412,12 +2429,16 @@ static BOOL	tupleExists(StatementClass *stmt, const KeySet *keyset)
 	RETCODE		ret = FALSE;
 	const char *bestqual = GET_NAME(ti->bestqual);
 	char table_fqn[256];
+	const char *quoted_table;
 
 	initPQExpBuffer(&selstr);
+	/* a row whose table is not found does not exist in the cursor's table */
+	quoted_table = ti_quote(stmt, keyset->oid, table_fqn, sizeof(table_fqn));
+	if (NULL == quoted_table)
+		goto cleanup;
 	printfPQExpBuffer(&selstr,
 			 "select 1 from %s where ctid = '(%u,%u)'",
-			 ti_quote(stmt, keyset->oid, table_fqn, sizeof(table_fqn)),
-			 keyset->blocknum, keyset->offset);
+			 quoted_table, keyset->blocknum, keyset->offset);
 	if (NULL != bestqual && 0 != keyset->oid)
 	{
 		appendPQExpBuffer(&selstr, " and ");
@@ -3285,6 +3306,11 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 		const char	*quoted_table;
 
 		quoted_table = ti_quote(stmt, tableoid, table_fqn, sizeof(table_fqn));
+		if (NULL == quoted_table)
+		{
+			SC_set_error(stmt, STMT_EXEC_ERROR, ROW_TABLE_NOT_FOUND, func);
+			goto cleanup;
+		}
 		if (tidval)
 		{
 			if (latest)
@@ -3293,7 +3319,8 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 				char	*lit_table = identifierEscape((const SQLCHAR *) quoted_table, SQL_NTS, SC_get_conn(stmt), NULL, -1, FALSE);
 
 				printfPQExpBuffer(&selstr,
-					 "%.*sfrom %s where ctid = (select currtid2(%s'%s', '%s'))",
+					 "%.*sfrom %s where ctid ="
+					 " (select pg_catalog.currtid2(%s'%s', '%s'))",
 					 (int) from_pos, load_stmt,
 					 quoted_table,
 					 CC_literal_prefix(SC_get_conn(stmt)),
@@ -3306,7 +3333,10 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 				printfPQExpBuffer(&selstr, "%.*sfrom %s where ctid = '%s'", (int) from_pos, load_stmt, quoted_table, tidval);
 		}
 		else if ((flag & USE_INSERTED_TID) != 0)
-			printfPQExpBuffer(&selstr, "%.*sfrom %s where ctid = (select currtid(0, '(0,0)'))", (int) from_pos, load_stmt, quoted_table);
+			printfPQExpBuffer(&selstr,
+				"%.*sfrom %s where ctid ="
+				" (select pg_catalog.currtid(0, '(0,0)'))",
+				(int) from_pos, load_stmt, quoted_table);
 		/*
 		else if (bestitem && oidint)
 		{
@@ -3342,7 +3372,8 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 				char	*lit_table = identifierEscape((const SQLCHAR *) ti_quote(stmt, 0, table_fqn, sizeof(table_fqn)), SQL_NTS, SC_get_conn(stmt), NULL, -1, FALSE);
 
 				printfPQExpBuffer(&selstr,
-					 "%s where ctid = (select currtid2(%s'%s', '%s'))",
+					 "%s where ctid ="
+					 " (select pg_catalog.currtid2(%s'%s', '%s'))",
 					 load_stmt,
 					 CC_literal_prefix(SC_get_conn(stmt)),
 					 lit_table ? lit_table : "",
@@ -3354,7 +3385,9 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 				printfPQExpBuffer(&selstr, "%s where ctid = '%s'", load_stmt, tidval);
 		}
 		else if ((flag & USE_INSERTED_TID) != 0)
-			printfPQExpBuffer(&selstr, "%s where ctid = (select currtid(0, '(0,0)'))", load_stmt);
+			printfPQExpBuffer(&selstr,
+				"%s where ctid = (select pg_catalog.currtid(0, '(0,0)'))",
+				load_stmt);
 		else if (bestqual)
 		{
 			andExist = FALSE;
@@ -3870,6 +3903,7 @@ MYLOG(0, "entering in rows_per_fetch=%d limitrow=" FORMAT_LEN "\n", rows_per_fet
 		if (!rowc)
 		{
 			char table_fqn[256];
+			const char *quoted_table;
 
 			if (PQExpBufferDataBroken(qval))
 			{
@@ -3881,7 +3915,17 @@ MYLOG(0, "entering in rows_per_fetch=%d limitrow=" FORMAT_LEN "\n", rows_per_fet
 					keys_per_fetch = 2;
 				initPQExpBuffer(&qval);
 			}
-			printfPQExpBuffer(&qval, "%.*sfrom %s where ctid in (", (int) from_pos, load_stmt, ti_quote(stmt, new_oid, table_fqn, sizeof(table_fqn)));
+			quoted_table = ti_quote(stmt, new_oid, table_fqn,
+									sizeof(table_fqn));
+			if (NULL == quoted_table)
+			{
+				rcnt = -1;
+				SC_set_error(stmt, STMT_EXEC_ERROR, ROW_TABLE_NOT_FOUND,
+							 __FUNCTION__);
+				goto cleanup;
+			}
+			printfPQExpBuffer(&qval, "%.*sfrom %s where ctid in (",
+							  (int) from_pos, load_stmt, quoted_table);
 		}
 		if (new_oid != oid)
 			oid = new_oid;
@@ -4270,6 +4314,7 @@ SC_pos_update(StatementClass *stmt,
 	Int4	bind_size = opts->bind_size;
 	BOOL	idx_exist = TRUE;
 	char	table_fqn[256];
+	const char	*quoted_table;
 
 	s.stmt = stmt;
 	s.irow = irow;
@@ -4335,8 +4380,14 @@ SC_pos_update(StatementClass *stmt,
 
 	initPQExpBuffer(&updstr);
 #define	return	DONT_CALL_RETURN_FROM_HERE???
-	printfPQExpBuffer(&updstr,
-			 "update %s set", ti_quote(stmt, oid, table_fqn, sizeof(table_fqn)));
+	quoted_table = ti_quote(stmt, oid, table_fqn, sizeof(table_fqn));
+	if (NULL == quoted_table)
+	{
+		SC_set_error(stmt, STMT_EXEC_ERROR, ROW_TABLE_NOT_FOUND, func);
+		ret = SQL_ERROR;
+		goto cleanup;
+	}
+	printfPQExpBuffer(&updstr, "update %s set", quoted_table);
 
 	num_cols = s.irdflds->nfields;
 	/*
@@ -4522,6 +4573,7 @@ SC_pos_delete(StatementClass *stmt,
 	const char	*bestqual;
 	BOOL		idx_exist = TRUE;
 	char		table_fqn[256];
+	const char	*quoted_table;
 
 	MYLOG(0, "entering ti=%p\n", stmt->ti);
 	if (!(res = SC_get_Curres(stmt)))
@@ -4575,9 +4627,16 @@ SC_pos_delete(StatementClass *stmt,
 	}
 	initPQExpBuffer(&dltstr);
 #define	return	DONT_CALL_RETURN_FROM_HERE???
+	quoted_table = ti_quote(stmt, oid, table_fqn, sizeof(table_fqn));
+	if (NULL == quoted_table)
+	{
+		SC_set_error(stmt, STMT_EXEC_ERROR, ROW_TABLE_NOT_FOUND, func);
+		ret = SQL_ERROR;
+		goto cleanup;
+	}
 	printfPQExpBuffer(&dltstr,
 			 "delete from %s where ctid = '(%u, %u)'",
-			 ti_quote(stmt, oid, table_fqn, sizeof(table_fqn)), blocknum, offset);
+			 quoted_table, blocknum, offset);
 	if (bestqual)
 	{
 		appendPQExpBuffer(&dltstr, " and ");
@@ -5378,6 +5437,8 @@ PGAPI_SetCursorName(HSTMT hstmt,
 	CSTR func = "PGAPI_SetCursorName";
 	StatementClass *stmt = (StatementClass *) hstmt;
 	char	   *cursor_name;
+	const char *p;
+	encoded_str	encstr;
 
 	MYLOG(0, "entering hstmt=%p, szCursor=%p, cbCursorMax=%d\n", hstmt, szCursor, cbCursor);
 
@@ -5407,6 +5468,23 @@ PGAPI_SetCursorName(HSTMT hstmt,
 	{
 		free(cursor_name);
 		SC_set_error(stmt, STMT_INVALID_CURSOR_NAME, "Cursor name must not contain a double quote", func);
+		return SQL_ERROR;
+	}
+	/*
+	 * A name that ends inside a multibyte character of the client encoding
+	 * makes the closing double quote part of that character for the server
+	 * (it does for BIG5), and the identifier goes on into the statement.
+	 */
+	encoded_str_constr(&encstr, CC_get_client_encoding_code(SC_get_conn(stmt)),
+					   cursor_name);
+	for (p = cursor_name; *p; p++)
+		encoded_nextchar(&encstr);
+	if (ENCODE_STATUS(encstr) > 1)
+	{
+		free(cursor_name);
+		SC_set_error(stmt, STMT_INVALID_CURSOR_NAME,
+					 "Cursor name ends with an incomplete multibyte character",
+					 func);
 		return SQL_ERROR;
 	}
 

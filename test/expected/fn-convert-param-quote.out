@@ -1,0 +1,37 @@
+connected
+
+Query: SELECT 1 + {fn convert(7, SQL_INTEGER)}
+Result set:
+8
+
+Query: SELECT 1 + {fn convert( -7 , SQL_INTEGER)}
+Result set:
+-6
+
+Query: SELECT {fn convert(-1.5e1, SQL_VARCHAR)} || 'x'
+Result set:
+-1.5e1x
+
+Query: SELECT {fn convert(1 || 'a''b', SQL_VARCHAR)}
+Result set:
+1a'b
+
+Query: SELECT 1 + {fn convert(-?, SQL_INTEGER)}
+Param: 7
+Result set:
+-6
+
+Query: SELECT 1 + {fn convert(-?, SQL_INTEGER)}
+Param: -7
+Result set:
+8
+
+Query: SELECT 1 + {fn convert(-?, SQL_INTEGER)}
+Param: ::"char"::int, 666 --
+SQLExecDirect failed
+
+Query: SELECT {fn convert(0 || ?, SQL_VARCHAR)}
+Param: || $$injected$$ --
+Result set:
+0|| $$injected$$ --
+disconnecting

@@ -1,0 +1,68 @@
+connected
+
+SELECT id, note FROM from_function.discount(1), from_function.items
+fetched 1: item
+SQLSetPos UPDATE refused
+
+SELECT id, note FROM from_function.discount (1), items i
+fetched 1: item
+SQLSetPos UPDATE refused
+
+SELECT id, note FROM "discount"(1), items
+fetched 1: item
+SQLSetPos UPDATE refused
+
+SELECT id, note FROM from_function."discount"(1), items
+fetched 1: item
+SQLSetPos UPDATE refused
+
+SELECT id, note FROM from_function.discount(1) AS d (percent), items
+fetched 1: item
+SQLSetPos UPDATE refused
+
+SELECT id, note FROM from_function.discount(1) WITH ORDINALITY, items
+fetched 1: item
+SQLSetPos UPDATE refused
+
+SELECT id, note FROM ROWS FROM (discount(1)) AS d, items
+fetched 1: item
+SQLSetPos UPDATE refused
+
+SELECT id, note FROM from_function.item_rows()
+fetched 1: item
+SQLSetPos UPDATE refused
+
+SELECT id, note FROM "item_rows"()
+fetched 1: item
+SQLSetPos UPDATE refused
+
+SELECT id, note FROM ROWS FROM (item_rows()) AS r
+fetched 1: item
+SQLSetPos UPDATE refused
+
+SELECT id, note FROM from_function.items, from_function.discount(1)
+fetched 1: item
+SQLSetPos UPDATE refused
+
+The tables
+Result set:
+discount	1	table named like the function discount
+item_rows	1	table named like the function item_rows
+items	1	item
+rows	1	table named rows
+
+SELECT id, note FROM from_function.items
+fetched 1: item
+SQLSetPos UPDATE succeeded
+
+SELECT id, note FROM "items" i
+fetched 1: changed once
+SQLSetPos UPDATE succeeded
+
+The tables
+Result set:
+discount	1	table named like the function discount
+item_rows	1	table named like the function item_rows
+items	1	changed twice
+rows	1	table named rows
+disconnecting
