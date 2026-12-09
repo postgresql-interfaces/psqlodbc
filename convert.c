@@ -4236,6 +4236,29 @@ track_values_tuple(QueryParse *qp, const QueryBuild *qb,
 	    VST_NO_FOLD == qp->values_state)
 		return;
 
+	/* a ';' between two statements refuses the fold in any state */
+	if (';' == oldchar && !at_final_semicolon(qp))
+	{
+		qp->values_state = VST_NO_FOLD;
+		return;
+	}
+	/*
+	 * A VALUES list under WITH, or one that is an operand of a set
+	 * operation, has a query in front of it that the server runs once per
+	 * command, so folding would change the result.
+	 */
+	if (VST_BEFORE_VALUES == qp->values_state &&
+	    0 == qp->paren_level &&
+	    QP_IN_IDENT_KEYWORD == pt->in_status &&
+	    (stricmp(pt->finished_token, "with") == 0 ||
+	     stricmp(pt->finished_token, "union") == 0 ||
+	     stricmp(pt->finished_token, "intersect") == 0 ||
+	     stricmp(pt->finished_token, "except") == 0))
+	{
+		qp->values_state = VST_NO_FOLD;
+		return;
+	}
+
 	if (VST_BEFORE_VALUES == qp->values_state &&
 	    0 == qp->paren_level &&
 	    6 == pt->token_len &&
@@ -4539,7 +4562,11 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 		 PG_CARRIAGE_RETURN == oldchar &&
 		 qp->opos + 1 < qp->stmt_len &&
 		 PG_LINEFEED == qp->statement[qp->opos + 1])
+	{
+		/* the CR can end a keyword, which track_values_tuple() must see */
+		track_values_tuple(qp, qb, pt, oldchar);
 		return SQL_SUCCESS;
+	}
 
 	/*
 	 * Handle literals (date, time, timestamp) and ODBC scalar

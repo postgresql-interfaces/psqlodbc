@@ -143,4 +143,112 @@ Result set:
 4	four
 5	five
 6	six
+
+executing "INSERT INTO test_fold SELECT 100 + count(*), 'count' FROM test_fold; INSERT INTO test_fold VALUES (?, ?)" for 6 rows
+rows processed=6, SQLRowCount=1
+row 0 status=success
+row 1 status=success
+row 2 status=success
+row 3 status=success
+row 4 status=success
+row 5 status=success
+Result set:
+12
+Result set:
+1	one
+2	two
+3	three
+4	four
+5	five
+6	six
+100	count
+102	count
+104	count
+106	count
+108	count
+110	count
+
+executing "INSERT INTO test_fold SELECT 10 + count(*), 'count' FROM test_fold UNION ALL VALUES (?, ?)" for 6 rows
+rows processed=6, SQLRowCount=2
+row 0 status=success
+row 1 status=success
+row 2 status=success
+row 3 status=success
+row 4 status=success
+row 5 status=success
+Result set:
+6
+Result set:
+1	one
+2	two
+3	three
+4	four
+5	five
+6	six
+10	count
+12	count
+14	count
+16	count
+18	count
+20	count
+
+executing "INSERT INTO test_fold SELECT 10 + count(*), 'count' FROM test_fold UNION\r\nALL VALUES (?, ?)" for 6 rows
+rows processed=6, SQLRowCount=2
+row 0 status=success
+row 1 status=success
+row 2 status=success
+row 3 status=success
+row 4 status=success
+row 5 status=success
+Result set:
+6
+Result set:
+1	one
+2	two
+3	three
+4	four
+5	five
+6	six
+10	count
+12	count
+14	count
+16	count
+18	count
+20	count
+
+executing "INSERT INTO test_fold WITH w AS (SELECT count(*) AS n FROM test_fold) VALUES (? + (SELECT n FROM w), ?)" for 6 rows
+rows processed=6, SQLRowCount=1
+row 0 status=success
+row 1 status=success
+row 2 status=success
+row 3 status=success
+row 4 status=success
+row 5 status=success
+Result set:
+6
+Result set:
+1	one
+3	two
+5	three
+7	four
+9	five
+11	six
+
+executing "INSERT INTO test_fold VALUES\r\n(?, ?)" for 6 rows
+rows processed=6, SQLRowCount=3
+row 0 status=success
+row 1 status=success
+row 2 status=success
+row 3 status=success
+row 4 status=success
+row 5 status=success
+Result set:
+2
+Result set:
+1	one
+2	two
+3	three
+4	four
+5	five
+6	six
 disconnecting
