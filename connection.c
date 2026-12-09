@@ -854,7 +854,11 @@ CC_cleanup(ConnectionClass *self, BOOL keepCommunication)
 			self->stmts[i] = NULL;
 		}
 	}
-	/* Detach all the descs on this connection */
+	/*
+	 * Detach all the descs on this connection. PGAPI_FreeDesc() may be
+	 * freeing one of them on another thread, hence the connection lock.
+	 */
+	CONNLOCK_ACQUIRE(self);
 	for (i = 0; i < self->num_descs; i++)
 	{
 		desc = self->descs[i];
@@ -864,6 +868,7 @@ CC_cleanup(ConnectionClass *self, BOOL keepCommunication)
 			self->descs[i] = NULL;
 		}
 	}
+	CONNLOCK_RELEASE(self);
 
 	/* Check for translation dll */
 #ifdef WIN32

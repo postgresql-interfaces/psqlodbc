@@ -13,10 +13,18 @@
  * read, or two threads reading long names from one IRD free the same
  * error text twice.
  *
+ * Explicit descriptors are kept in an array of the connection, which
+ * SQLAllocHandle reallocates when it is full.  SQLFreeHandle must clear the
+ * descriptor's slot under the connection lock, because SQLAllocHandle on
+ * another thread may replace the array.  Otherwise the slot is cleared in
+ * the old array, and the freed descriptor stays in the new one for
+ * SQLDisconnect to write to.
+ *
  * A race can't be shown deterministically: this is a stress test that
  * checks the calls work, the fetches return every row, two SQLCopyDesc
- * calls in opposite directions don't deadlock, and two threads can read
- * truncated names from the same IRD.
+ * calls in opposite directions don't deadlock, two threads can read
+ * truncated names from the same IRD, and several threads can allocate and
+ * free explicit descriptors on one connection.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +49,8 @@ typedef void *(*thread_func_t)(void *);
 #define ROWS 100
 #define COPIES 5000
 #define NAME_READS 100000
+#define ALLOCATORS 4
+#define MAX_DESCS 100
 
 static HSTMT hstmt1 = SQL_NULL_HSTMT;
 static HSTMT hstmt2 = SQL_NULL_HSTMT;
@@ -170,6 +180,39 @@ name_reader(void *arg)
 	THREAD_RETURN;
 }
 
+/*
+ * Allocate explicit descriptors on the shared connection and free them
+ * again, in batches that grow so that the connection keeps running out of
+ * slots while the other threads are freeing theirs.
+ */
+static THREAD_FUNC
+allocator(void *arg)
+{
+	int		   *errors = (int *) arg;
+	SQLHDESC	descs[MAX_DESCS];
+	int			batch, i;
+
+	for (batch = 1; batch <= MAX_DESCS; batch++)
+	{
+		for (i = 0; i < batch; i++)
+		{
+			if (!SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DESC, conn,
+											  &descs[i])))
+			{
+				descs[i] = SQL_NULL_HDESC;
+				(*errors)++;
+			}
+		}
+		for (i = 0; i < batch; i++)
+		{
+			if (SQL_NULL_HDESC != descs[i] &&
+				!SQL_SUCCEEDED(SQLFreeHandle(SQL_HANDLE_DESC, descs[i])))
+				(*errors)++;
+		}
+	}
+	THREAD_RETURN;
+}
+
 static SQLHDESC
 get_ard(HSTMT hstmt)
 {
@@ -186,8 +229,11 @@ main(int argc, char **argv)
 {
 	SQLRETURN	rc;
 	thread_t	t1, t2;
+	thread_t	allocators[ALLOCATORS];
+	int			alloc_errors[ALLOCATORS];
 	int			forward = 1, backward = 0;
 	SQLSMALLINT	first = 1, second = 2;
+	int			i, errors;
 
 	test_connect();
 	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt1);
@@ -236,6 +282,20 @@ main(int argc, char **argv)
 	printf("truncated names on two threads: %d errors\n", name_errors);
 	rc = SQLFreeStmt(hstmt1, SQL_CLOSE);
 	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt1);
+
+	/* allocate and free explicit descriptors on several threads at once */
+	for (i = 0; i < ALLOCATORS; i++)
+	{
+		alloc_errors[i] = 0;
+		start_thread(&allocators[i], allocator, &alloc_errors[i]);
+	}
+	for (i = 0, errors = 0; i < ALLOCATORS; i++)
+	{
+		join_thread(allocators[i]);
+		errors += alloc_errors[i];
+	}
+	printf("explicit descriptors on %d threads: %d errors\n", ALLOCATORS,
+		   errors);
 
 	SQLFreeHandle(SQL_HANDLE_STMT, hstmt3);
 	SQLFreeHandle(SQL_HANDLE_STMT, hstmt2);

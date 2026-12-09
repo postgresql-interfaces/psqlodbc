@@ -277,12 +277,19 @@ char CC_add_descriptor(ConnectionClass *self, DescriptorClass *desc)
 
 	MYLOG(0, "entering self=%p, desc=%p\n", self, desc);
 
+	/*
+	 * PGAPI_FreeDesc() scans this array on another thread without the
+	 * connection's critical section, so it is searched and reallocated
+	 * under the connection lock, like the statements in CC_add_statement().
+	 */
+	CONNLOCK_ACQUIRE(self);
 	for (i = 0; i < self->num_descs; i++)
 	{
 		if (!self->descs[i])
 		{
 			DC_get_conn(desc) = self;
 			self->descs[i] = desc;
+			CONNLOCK_RELEASE(self);
 			return TRUE;
 		}
 	}
@@ -290,7 +297,10 @@ char CC_add_descriptor(ConnectionClass *self, DescriptorClass *desc)
 	new_num_descs = DESC_INCREMENT + self->num_descs;
 	descs = (DescriptorClass **) realloc(self->descs, sizeof(DescriptorClass *) * new_num_descs);
 	if (!descs)
+	{
+		CONNLOCK_RELEASE(self);
 		return FALSE;
+	}
 	self->descs = descs;
 
 	pg_memset(&self->descs[self->num_descs], 0, sizeof(DescriptorClass *) *
@@ -298,6 +308,7 @@ char CC_add_descriptor(ConnectionClass *self, DescriptorClass *desc)
         DC_get_conn(desc) = self;
 	self->descs[self->num_descs] = desc;
 	self->num_descs = new_num_descs;
+	CONNLOCK_RELEASE(self);
 
 	return TRUE;
 }
@@ -384,6 +395,11 @@ PGAPI_FreeDesc(SQLHDESC DescriptorHandle)
 		{
 			int	i;
 
+			/*
+			 * CC_add_descriptor() may be reallocating the array, and
+			 * CC_cleanup() must not find this descriptor once it is freed.
+			 */
+			CONNLOCK_ACQUIRE(conn);
 			for (i = 0; i < conn->num_descs; i++)
 			{
 				if (conn->descs[i] == desc)
@@ -392,6 +408,7 @@ PGAPI_FreeDesc(SQLHDESC DescriptorHandle)
 					break;
 				}
 			}
+			CONNLOCK_RELEASE(conn);
 		}
 		free(desc);
 	}
