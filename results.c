@@ -1459,7 +1459,8 @@ MYPRINTF(DETAIL_LOG_LEVEL, " nearest not found\n");
 static void
 move_cursor_position_if_needed(StatementClass *self, QResultClass *res)
 {
-	SQLLEN	move_offset;
+	SQLLEN	move_offset, cache_end, num_read;
+	BOOL	cursor_follows_cache;
 
 	/*
 	 * The move direction must be initialized to is_not_moving or
@@ -1476,7 +1477,23 @@ MYLOG(DETAIL_LOG_LEVEL, "BASE=" FORMAT_LEN " numb=" FORMAT_LEN " curr=" FORMAT_L
 	/* normal case */
 	res->move_offset = 0;
 	move_offset = self->currTuple - res->cursTuple;
-	if (QR_get_rowstart_in_cache(res) >= 0 &&
+	/*
+	 * A rowset that starts in the cache, or directly behind it, can be
+	 * read without a move only while the server's cursor stands where
+	 * the cache ends, because QR_next_tuple() fetches the rows behind the
+	 * cache from there. QR_move_cursor_to_last() leaves the cursor behind
+	 * the last row and the cache as it was. When the cache holds the end
+	 * of the result, the cursor behind the last row also stands where the
+	 * cache ends.
+	 */
+	cache_end = CacheIdx2GIdx((SQLLEN) res->num_cached_rows, self, res);
+	num_read = (SQLLEN) QR_get_num_total_read(res);
+	cursor_follows_cache = (res->cursTuple + 1 == cache_end ||
+				(QR_once_reached_eof(res) &&
+				 res->cursTuple >= num_read &&
+				 cache_end >= num_read));
+	if (cursor_follows_cache &&
+	    QR_get_rowstart_in_cache(res) >= 0 &&
 	     QR_get_rowstart_in_cache(res) <= res->num_cached_rows)
 	{
 		QR_set_next_in_cache(res, (QR_get_rowstart_in_cache(res) < 0) ? 0 : QR_get_rowstart_in_cache(res));

@@ -1,0 +1,22 @@
+options: UseDeclareFetch=0
+connected
+read-only last page: 100 101 102 103 104 105 106 107 108 109
+read-only page 19 rows from the end: 91 92 93 94 95 96 97 98 99 100
+read-only next page: 101 102 103 104 105 106 107 108 109
+updatable last page: 101 102 103 104 105 106 107 108 109 110
+updatable previous page: 91 92 93 94 95 96 97 98 99 100
+updatable next page: 101 102 103 104 105 106 107 108 109 110
+row chosen for deletion: 103
+row deleted from the table: 103
+disconnecting
+options: UseDeclareFetch=1;Fetch=100
+connected
+read-only last page: 100 101 102 103 104 105 106 107 108 109
+read-only page 19 rows from the end: 91 92 93 94 95 96 97 98 99 100
+read-only next page: 101 102 103 104 105 106 107 108 109
+updatable last page: 101 102 103 104 105 106 107 108 109 110
+updatable previous page: 91 92 93 94 95 96 97 98 99 100
+updatable next page: 101 102 103 104 105 106 107 108 109 110
+row chosen for deletion: 103
+row deleted from the table: 103
+disconnecting
