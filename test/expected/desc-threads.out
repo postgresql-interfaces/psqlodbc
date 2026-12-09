@@ -1,4 +1,5 @@
 connected
 fetch while rebinding: 20000 of 20000 rows, 0 descriptor errors
 copies in both directions: 0 errors
+truncated names on two threads: 0 errors
 disconnecting

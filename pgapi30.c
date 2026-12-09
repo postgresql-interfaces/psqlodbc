@@ -38,8 +38,10 @@
  * SQLGetDiagRec and SQLGetDiagField read the errors a statement or a
  * connection holds, which a call running on another thread may clear,
  * free or replace.  Take the handle's lock around them, as the other
- * entry points do, but without clearing its errors.  Environment and
- * descriptor handles are not locked here.
+ * entry points do, but without clearing its errors.  The errors of an
+ * implicit descriptor are set under its statement's lock, so take that
+ * one for it.  Environment handles and explicit descriptors are not
+ * locked here.
  */
 void
 DiagLockHandle(SQLSMALLINT HandleType, SQLHANDLE Handle)
@@ -53,6 +55,9 @@ DiagLockHandle(SQLSMALLINT HandleType, SQLHANDLE Handle)
 			break;
 		case SQL_HANDLE_STMT:
 			ENTER_STMT_CS((StatementClass *) Handle);
+			break;
+		case SQL_HANDLE_DESC:
+			DescLockHandle(Handle, NULL);
 			break;
 	}
 }
@@ -69,6 +74,9 @@ DiagUnlockHandle(SQLSMALLINT HandleType, SQLHANDLE Handle)
 			break;
 		case SQL_HANDLE_STMT:
 			LEAVE_STMT_CS((StatementClass *) Handle);
+			break;
+		case SQL_HANDLE_DESC:
+			DescUnlockHandle(Handle, NULL);
 			break;
 	}
 }

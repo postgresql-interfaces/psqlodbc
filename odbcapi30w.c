@@ -265,6 +265,8 @@ SQLGetDescFieldW(SQLHDESC hdesc, SQLSMALLINT iRecord, SQLSMALLINT iField,
 			bMax = cbValueMax * 3 / WCLEN;
 			rgbV = malloc(bMax + 1);
 			pcbV = &blen;
+			/* the truncation is recorded under the same lock as the read */
+			DescLockHandle(hdesc, NULL);
 			for (rgbVt = rgbV;; bMax = blen + 1, rgbVt = realloc(rgbV, bMax))
 			{
 				if (!rgbVt)
@@ -273,9 +275,7 @@ SQLGetDescFieldW(SQLHDESC hdesc, SQLSMALLINT iRecord, SQLSMALLINT iField,
 					break;
 				}
 				rgbV = rgbVt;
-				DescLockHandle(hdesc, NULL);
 				ret = PGAPI_GetDescField(hdesc, iRecord, iField, rgbV, bMax, pcbV);
-				DescUnlockHandle(hdesc, NULL);
 				if (SQL_SUCCESS_WITH_INFO != ret || blen < bMax)
 					break;
 			}
@@ -291,6 +291,7 @@ SQLGetDescFieldW(SQLHDESC hdesc, SQLSMALLINT iRecord, SQLSMALLINT iField,
 				if (pcbValue)
 					*pcbValue = blen * WCLEN;
 			}
+			DescUnlockHandle(hdesc, NULL);
 			if (rgbV)
 				free(rgbV);
 			break;
@@ -686,7 +687,9 @@ SQLGetDescRecW(SQLHDESC DescriptorHandle,
 		buflen = (BufferLength < SHRT_MAX / 3) ? BufferLength * 3 : SHRT_MAX;
 		if (NULL == (NameA = malloc(buflen)))
 		{
+			DescLockHandle(DescriptorHandle, NULL);
 			DC_set_error((DescriptorClass *) DescriptorHandle, DESC_NO_MEMORY_ERROR, "Could not allocate memory for the name");
+			DescUnlockHandle(DescriptorHandle, NULL);
 			return SQL_ERROR;
 		}
 		NameA[0] = '\0';
