@@ -1,0 +1,10 @@
+connected
+SQL_C_CHAR -> SQL_DOUBLE
+result 3, parameter buffer unchanged
+result 3, parameter buffer unchanged
+SQL_C_CHAR -> SQL_REAL
+result 3, parameter buffer unchanged
+result 3, parameter buffer unchanged
+SQL_C_CHAR -> SQL_VARCHAR, described as numeric
+Skipped, SQLDescribeParam is not supported
+disconnecting

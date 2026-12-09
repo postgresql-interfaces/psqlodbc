@@ -223,4 +223,5 @@ TESTBINS = exe/connect-test \
 	exe/inheritance-column-order-test \
 	exe/diagrecw-second-record-test \
 	exe/diagrecw-second-record-test \
-	exe/parse-log-size-test
+	exe/parse-log-size-test \
+	exe/param-decimal-point-test

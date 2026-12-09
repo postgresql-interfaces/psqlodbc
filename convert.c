@@ -799,6 +799,49 @@ static void set_server_decimal_point(char *num, SQLLEN len)
 }
 
 /*
+ * The same for a parameter value, which may be in the application's
+ * buffer. That buffer is input only and need not be writable, so a decimal
+ * separator found there is replaced in a copy. The copy is kept in
+ * '*allocbuf', which the caller frees, and '*value' is set to it. A value
+ * that already is '*allocbuf' is modified in place.
+ *
+ * Returns FALSE if there is no memory for the copy.
+ */
+static BOOL
+set_server_decimal_point_param(const char **value, SQLLEN len, char **allocbuf)
+{
+	char current_decimal_point = get_current_decimal_point();
+	const char *str;
+	SQLLEN i;
+
+	if ('.' == current_decimal_point)
+		return TRUE;
+	/* '*value' need not be null-terminated when a length is given */
+	for (i = 0, str = *value; ; i++, str++)
+	{
+		if ((len != SQL_NTS && i >= len) || '\0' == *str)
+			return TRUE;	/* without a separator */
+		if (*str == current_decimal_point)
+			break;
+	}
+	if (*value != *allocbuf)
+	{
+		size_t	copylen = (len == SQL_NTS) ? strlen(*value) : (size_t) len;
+		char	*copy = malloc(copylen + 1);
+
+		if (!copy)
+			return FALSE;
+		memcpy(copy, *value, copylen);
+		copy[copylen] = '\0';
+		if (*allocbuf)
+			free(*allocbuf);
+		*value = *allocbuf = copy;
+	}
+	(*allocbuf)[i] = '.';
+	return TRUE;
+}
+
+/*
  * Inverse of set_server_decimal_point.
  */
 static void set_client_decimal_point(char *num)
@@ -819,6 +862,8 @@ static void set_client_decimal_point(char *num)
 }
 #else
 static void set_server_decimal_point(char *num) {}
+static BOOL set_server_decimal_point_param(const char **value, SQLLEN len,
+										   char **allocbuf) { return TRUE; }
 static void set_client_decimal_point(char *num, BOOL) {}
 #endif /* HAVE_LOCALE_H */
 
@@ -6159,8 +6204,15 @@ MYLOG(0, "cvt_null_date_string=%d pgtype=%d send_buf=%p\n", conn->connInfo.cvt_n
 				case PG_TYPE_FLOAT4:
 				case PG_TYPE_FLOAT8:
 				case PG_TYPE_NUMERIC:
-					if (NULL != send_buf)
-						set_server_decimal_point((char *) send_buf, used);
+					if (NULL != send_buf &&
+						!set_server_decimal_point_param(&send_buf, used,
+														&allocbuf))
+					{
+						qb->errormsg =
+							"Could not allocate memory for the parameter";
+						qb->errornumber = STMT_NO_MEMORY_ERROR;
+						goto cleanup;
+					}
 					break;
 			}
 			if (!send_buf)
@@ -6399,14 +6451,24 @@ MYLOG(0, "cvt_null_date_string=%d pgtype=%d send_buf=%p\n", conn->connInfo.cvt_n
 			/* must be quoted (0 or 1 is ok to use inside the quotes) */
 
 		case SQL_REAL:
-			if (NULL != send_buf)
-				set_server_decimal_point((char *) send_buf, used);
+			if (NULL != send_buf &&
+				!set_server_decimal_point_param(&send_buf, used, &allocbuf))
+			{
+				qb->errormsg = "Could not allocate memory for the parameter";
+				qb->errornumber = STMT_NO_MEMORY_ERROR;
+				goto cleanup;
+			}
 			lastadd = "::float4";
 			break;
 		case SQL_FLOAT:
 		case SQL_DOUBLE:
-			if (NULL != send_buf)
-				set_server_decimal_point((char *) send_buf, used);
+			if (NULL != send_buf &&
+				!set_server_decimal_point_param(&send_buf, used, &allocbuf))
+			{
+				qb->errormsg = "Could not allocate memory for the parameter";
+				qb->errornumber = STMT_NO_MEMORY_ERROR;
+				goto cleanup;
+			}
 			lastadd = "::float8";
 			break;
 		case SQL_NUMERIC:
