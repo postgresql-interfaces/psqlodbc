@@ -218,4 +218,5 @@ TESTBINS = exe/connect-test \
 	exe/rowcount-no-count-test \
 	exe/rowcount-no-count-test \
 	exe/literal-prefix-test \
-	exe/bulkadd-later-result-test
+	exe/bulkadd-later-result-test \
+	exe/bulk-large-rowset-test

@@ -2843,13 +2843,13 @@ RETCODE	bulk_ope_callback(RETCODE retcode, void *para)
 		switch (s->operation)
 		{
 			case SQL_ADD:
-				ret = SC_pos_add(s->stmt, (UWORD) s->idx);
+				ret = SC_pos_add(s->stmt, s->idx);
 				break;
 			case SQL_UPDATE_BY_BOOKMARK:
-				ret = SC_pos_update(s->stmt, (UWORD) s->idx, global_idx, &(pg_bm.keys));
+				ret = SC_pos_update(s->stmt, s->idx, global_idx, &(pg_bm.keys));
 				break;
 			case SQL_DELETE_BY_BOOKMARK:
-				ret = SC_pos_delete(s->stmt, (UWORD) s->idx, global_idx, &(pg_bm.keys));
+				ret = SC_pos_delete(s->stmt, s->idx, global_idx, &(pg_bm.keys));
 				break;
 		}
 		if (SQL_NEED_DATA == ret)

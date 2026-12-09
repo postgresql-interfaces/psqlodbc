@@ -2094,7 +2094,7 @@ MYLOG(DETAIL_LOG_LEVEL, "just skipping deleted row " FORMAT_LEN "\n", currp);
 		i++;
 		if (i >= rowsetSize)
 			break;
-		stmt->bind_row = (SQLSETPOSIROW) i; /* set the binding location */
+		stmt->bind_row = i; /* set the binding location */
 		result = SC_fetch(stmt);
 	}
 	if (SQL_ERROR == result)
@@ -4330,7 +4330,7 @@ typedef struct
 	QResultClass	*res;
 	StatementClass	*stmt, *qstmt;
 	IRDFields	*irdflds;
-	SQLSETPOSIROW		irow;
+	SQLULEN		irow;
 	SQLULEN		global_ridx;
 	KeySet		old_keyset;
 }	pup_cdata;
@@ -4391,7 +4391,7 @@ MYLOG(DETAIL_LOG_LEVEL, "irow_update ret=%d,%d\n", ret, SC_get_errornumber(s->qs
 }
 RETCODE
 SC_pos_update(StatementClass *stmt,
-		  SQLSETPOSIROW irow, SQLULEN global_ridx, const KeySet *keyset)
+		  SQLULEN irow, SQLULEN global_ridx, const KeySet *keyset)
 {
 	CSTR	func = "SC_pos_update";
 	int			i,
@@ -4425,7 +4425,8 @@ SC_pos_update(StatementClass *stmt,
 		SC_set_error(s.stmt, STMT_INVALID_CURSOR_STATE_ERROR, "Null statement result in SC_pos_update.", func);
 		return SQL_ERROR;
 	}
-	MYLOG(0, "entering " FORMAT_POSIROW "+" FORMAT_LEN " fi=%p ti=%p\n", s.irow, QR_get_rowstart_in_cache(s.res), fi, s.stmt->ti);
+	MYLOG(0, "entering " FORMAT_ULEN "+" FORMAT_LEN " fi=%p ti=%p\n", s.irow,
+		  QR_get_rowstart_in_cache(s.res), fi, s.stmt->ti);
 	if (SC_update_not_ready(stmt))
 		parse_statement(s.stmt, TRUE);	/* not preferable */
 	if (!SC_is_updatable(s.stmt))
@@ -4655,7 +4656,7 @@ cleanup:
 }
 RETCODE
 SC_pos_delete(StatementClass *stmt,
-		  SQLSETPOSIROW irow, SQLULEN global_ridx, const KeySet *keyset)
+		  SQLULEN irow, SQLULEN global_ridx, const KeySet *keyset)
 {
 	CSTR	func = "SC_pos_update";
 	UWORD		offset;
@@ -4909,7 +4910,7 @@ typedef struct
 	QResultClass	*res;
 	StatementClass	*stmt, *qstmt;
 	IRDFields	*irdflds;
-	SQLSETPOSIROW		irow;
+	SQLULEN		irow;
 }	padd_cdata;
 
 static RETCODE
@@ -4921,7 +4922,7 @@ pos_add_callback(RETCODE retcode, void *para)
 
 	if (s->updyes)
 	{
-		SQLSETPOSIROW	brow_save;
+		SQLULEN	brow_save;
 
 		MYLOG(0, "entering ret=%d\n", ret);
 		brow_save = s->stmt->bind_row;
@@ -4960,7 +4961,7 @@ pos_add_callback(RETCODE retcode, void *para)
 
 RETCODE
 SC_pos_add(StatementClass *stmt,
-		   SQLSETPOSIROW irow)
+		   SQLULEN irow)
 {
 	CSTR	func = "SC_pos_add";
 	int			num_cols,
@@ -5151,7 +5152,7 @@ cleanup:
  */
 
 RETCODE
-SC_pos_refresh(StatementClass *stmt, SQLSETPOSIROW irow , SQLULEN global_ridx)
+SC_pos_refresh(StatementClass *stmt, SQLULEN irow , SQLULEN global_ridx)
 {
 	CSTR	func = "SC_pos_refresh";
 	RETCODE	ret;
@@ -5160,7 +5161,7 @@ SC_pos_refresh(StatementClass *stmt, SQLSETPOSIROW irow , SQLULEN global_ridx)
 	/* save the last_fetch_count */
 	SQLLEN		last_fetch = stmt->last_fetch_count;
 	SQLLEN		last_fetch2 = stmt->last_fetch_count_include_ommitted;
-	SQLSETPOSIROW	bind_save = stmt->bind_row;
+	SQLULEN		bind_save = stmt->bind_row;
 	/* and the position, SC_fetch() moves it */
 	SQLLEN		currTuple_save = stmt->currTuple;
 	SQLLEN		next_save = 0, res_ridx;
@@ -5258,7 +5259,8 @@ typedef struct
 	GetDataInfo	*gdata;
 	SQLLEN	idx, start_row, end_row, ridx;
 	UWORD	fOption;
-	SQLSETPOSIROW	irow, nrow, processed;
+	SQLSETPOSIROW	irow;
+	SQLULEN	nrow, processed;
 }	spos_cdata;
 static
 RETCODE spos_callback(RETCODE retcode, void *para)
@@ -5381,7 +5383,8 @@ RETCODE spos_callback(RETCODE retcode, void *para)
 	res->recent_processed_row_count = s->stmt->diag_row_count = s->processed;
 	if (opts) /* logging */
 	{
-		MYLOG(DETAIL_LOG_LEVEL, "processed=" FORMAT_POSIROW " ret=%d rowset=" FORMAT_LEN, s->processed, ret, opts->size_of_rowset_odbc2);
+		MYLOG(DETAIL_LOG_LEVEL, "processed=" FORMAT_ULEN " ret=%d rowset="
+			  FORMAT_LEN, s->processed, ret, opts->size_of_rowset_odbc2);
 		MYPRINTF(DETAIL_LOG_LEVEL, "," FORMAT_LEN "\n", opts->size_of_rowset);
 	}
 

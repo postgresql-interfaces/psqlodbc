@@ -1399,7 +1399,7 @@ copy_and_convert_field(StatementClass *stmt,
 				rgbValueOffset;
 	char	   *rgbValueBindRow = NULL;
 	SQLLEN		*pcbValueBindRow = NULL, *pIndicatorBindRow = NULL;
-	SQLSETPOSIROW		bind_row = stmt->bind_row;
+	SQLULEN		bind_row = stmt->bind_row;
 	int			bind_size = opts->bind_size;
 	int			result = COPY_OK;
 	const ConnectionClass	*conn = SC_get_conn(stmt);
@@ -1991,7 +1991,8 @@ MYLOG(DETAIL_LOG_LEVEL, "2stime fr=%d\n", std_time.fr);
 				else
 					*((UCHAR *) rgbValue + bind_row) = pg_atoi(neut_str);
 
-				 MYLOG(99, "SQL_C_BIT: bind_row = " FORMAT_POSIROW " val = %d, cb = " FORMAT_LEN ", rgb=%d\n",
+				 MYLOG(99, "SQL_C_BIT: bind_row = " FORMAT_ULEN
+					" val = %d, cb = " FORMAT_LEN ", rgb=%d\n",
 					bind_row, pg_atoi(neut_str), cbValueMax, *((UCHAR *)rgbValue));
 				break;
 
