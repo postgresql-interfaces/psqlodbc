@@ -2182,6 +2182,12 @@ PGAPI_MoreResults(HSTMT hstmt)
 				stmt->statement_type = statement_type(cmdstr);
 			stmt->join_info = 0;
 			SC_clear_parse_method(stmt);
+			/*
+			 * A parse of the statement text reads its first command only.
+			 * Its table and keys must not be used to update this result.
+			 * SC_recycle_statement() restores the application's setting.
+			 */
+			stmt->options.scroll_concurrency = SQL_CONCUR_READ_ONLY;
 		}
 		stmt->diag_row_count = res->recent_processed_row_count;
 		SC_set_rowset_start(stmt, -1, FALSE);

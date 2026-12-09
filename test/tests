@@ -217,4 +217,5 @@ TESTBINS = exe/connect-test \
 	exe/setpos-refresh-test \
 	exe/rowcount-no-count-test \
 	exe/rowcount-no-count-test \
-	exe/literal-prefix-test
+	exe/literal-prefix-test \
+	exe/bulkadd-later-result-test

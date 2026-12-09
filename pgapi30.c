@@ -2906,6 +2906,24 @@ PGAPI_BulkOperations(HSTMT hstmt, SQLSMALLINT operationX)
 		SC_set_error(s.stmt, STMT_INVALID_CURSOR_STATE_ERROR, "The cursor was closed by the end of the transaction.", func);
 		return SQL_ERROR;
 	}
+	/*
+	 * As in PGAPI_SetPos(), the concurrency tells whether the cursor is
+	 * updatable. The functions called below can't tell: they parse the
+	 * statement again when necessary, and a fetch by bookmark needs the
+	 * keyset of an updatable cursor. The check comes before autocommit is
+	 * switched off, so a refusal leaves the connection's mode as it is.
+	 */
+	if (SQL_CONCUR_READ_ONLY == s.stmt->options.scroll_concurrency)
+	{
+		if (SQL_FETCH_BY_BOOKMARK == s.operation)
+			SC_set_error(s.stmt, STMT_NOT_IMPLEMENTED_ERROR,
+						 "SQL_FETCH_BY_BOOKMARK needs an updatable cursor",
+						 func);
+		else
+			SC_set_error(s.stmt, STMT_INVALID_OPTION_IDENTIFIER,
+						 "the statement is read-only", func);
+		return SQL_ERROR;
+	}
 
 	/* a refused call must leave the autocommit mode as it is */
 	if (SQL_ADD != s.operation)
