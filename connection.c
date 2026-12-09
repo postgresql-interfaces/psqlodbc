@@ -2280,7 +2280,13 @@ CC_send_query_append(ConnectionClass *self, const char *query, QueryInfo *qi, UD
 					  && self->connInfo.rollback_on_error != 0);
 	if (!query_rollback && consider_rollback && !end_with_commit)
 	{
-		if (stmt)
+		/*
+		 * The row reloads of ProcessRollback() run for statements that are
+		 * not in an API call. Such a statement must not take the rollback
+		 * point: SetStatementSvp() locks the connection for it, and only
+		 * the end of a call on that statement releases the lock.
+		 */
+		if (stmt && !self->rollback_in_progress)
 		{
 			StatementClass	*astmt = SC_get_ancestor(stmt);
 			unsigned int svpopt = 0;

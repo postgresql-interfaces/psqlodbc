@@ -2,6 +2,12 @@
 
 Release notes for psqlODBC, converted from docs/release.html and docs/release-7.3.html.
 
+## Unreleased
+
+Fixes:
+
+- After a `ROLLBACK TO SAVEPOINT` undid a positioned update or delete of an updatable cursor, another thread that then used the connection waited without end. The driver reloads the rows of the cursor after such a rollback, and the reload left the connection locked for the cursor's statement.
+
 ## 18.00.0009
 
 This release fixes the following vulnerabilities. All releases before 18.00.0009 are affected unless an entry gives a narrower range.

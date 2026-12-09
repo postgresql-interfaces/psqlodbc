@@ -197,4 +197,5 @@ TESTBINS = exe/connect-test \
 	exe/catalog-name-fallback-test \
 	exe/foreignkeys-long-schema-test \
 	exe/from-function-test \
-	exe/sjis2004-backslash-test
+	exe/sjis2004-backslash-test \
+	exe/savepoint-reload-lock-test
