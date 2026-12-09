@@ -211,4 +211,5 @@ TESTBINS = exe/connect-test \
 	exe/setpos-add-status-test \
 	exe/setpos-add-status-test \
 	exe/declare-fetch-add-rollback-test \
-	exe/added-row-rollback-test
+	exe/added-row-rollback-test \
+	exe/declare-fetch-added-rows-test

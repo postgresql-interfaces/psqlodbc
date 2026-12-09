@@ -1457,7 +1457,8 @@ MYLOG(DETAIL_LOG_LEVEL, "reached_eof_now=%d\n", reached_eof_now);
 					{
 						offset = 0;
 						QR_set_rowstart_in_cache(self, offset);
-						QR_set_next_in_cache(self, offset);
+						/* the row at offset is returned by this call */
+						QR_set_next_in_cache(self, offset + 1);
 					}
 				}
 				else
