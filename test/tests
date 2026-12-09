@@ -220,4 +220,5 @@ TESTBINS = exe/connect-test \
 	exe/literal-prefix-test \
 	exe/bulkadd-later-result-test \
 	exe/bulk-large-rowset-test \
-	exe/inheritance-column-order-test
+	exe/inheritance-column-order-test \
+	exe/diagrecw-second-record-test
