@@ -1121,6 +1121,9 @@ getColumnsInfo(ConnectionClass *conn, TABLE_INFO *wti, OID greloid, StatementCla
 	}
 
 	col_stmt = (StatementClass *) hcol_stmt;
+	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+	if (stmt)
+		col_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
 
 	if (greloid)
 		result = PGAPI_Columns(hcol_stmt, NULL, 0,
@@ -1464,6 +1467,9 @@ MYLOG(DETAIL_LOG_LEVEL, "entering fields=" FORMAT_SIZE_T " ntab=%d\n", nfields, 
 		ret = PGAPI_AllocStmt(conn, &pstmt, 0);
 		if (!SQL_SUCCEEDED(ret))
 			return ret;
+		/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+		((StatementClass *) pstmt)->options.stmt_timeout =
+			stmt->options.stmt_timeout;
 		oneti = ti[i];
 		ret = PGAPI_PrimaryKeys(pstmt, NULL, 0, NULL, 0, NULL, 0, oneti->table_oid);
 		if (!SQL_SUCCEEDED(ret))

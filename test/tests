@@ -75,6 +75,7 @@ TESTBINS = exe/connect-test \
 	exe/params-batch-exec-test \
 	exe/params-batch-putdata-error-test \
 	exe/insert-batch-fold-test \
+	exe/catalog-timeout-test \
 	exe/insert-batch-fold-escape-test \
 	exe/lost-connection-commit-test \
 	exe/fetch-refcursors-test \
