@@ -85,6 +85,11 @@ PGAPI_RowCount(HSTMT hstmt,
 		}
 	}
 
+	/*
+	 * The statement has no row count, as after SET or a command tag sent
+	 * without one. ODBC reports that as -1.
+	 */
+	*pcrow = -1;
 	return SQL_SUCCESS;
 }
 
