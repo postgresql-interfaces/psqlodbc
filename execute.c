@@ -1593,6 +1593,39 @@ PGAPI_Transact(HENV henv,
 
 
 /*
+ *	Give up the large object that PGAPI_PutData() is writing for the
+ *	current data-at-execution parameter of estmt. In autocommit mode the
+ *	transaction that PGAPI_PutData() began for it must end here, under
+ *	the condition PGAPI_ParamData() commits it with. It is committed, not
+ *	rolled back, because it may hold the work of other statements, so the
+ *	unfinished object is unlinked first. Outside SQLPutData, lobj_fd is
+ *	the descriptor of a large object that estmt reads (see convert_lo()),
+ *	and must be left alone.
+ */
+static void
+abandon_putdata_lo(StatementClass *estmt)
+{
+	ConnectionClass *conn = SC_get_conn(estmt);
+	PutDataInfo *pdata = SC_get_PDTI(estmt);
+	int		param = estmt->current_exec_param;
+
+	if (estmt->lobj_fd < 0 || param < 0 || !estmt->put_data)
+		return;
+	MYLOG(0, "estmt=%p lobj_fd=%d\n", estmt, estmt->lobj_fd);
+	estmt->lobj_fd = -1;
+	if (param < pdata->allocated && 0 != pdata->pdata[param].lobj_oid)
+	{
+		odbc_lo_unlink(conn, pdata->pdata[param].lobj_oid);
+		pdata->pdata[param].lobj_oid = 0;
+	}
+
+	/* commit transaction if needed */
+	if (!CC_cursor_count(conn) && CC_does_autocommit(conn))
+		CC_commit(conn);
+}
+
+
+/*
  *	Abandon the data-at-execution operation in progress on stmt.
  *	The callbacks which SQLSetPos/SQLBulkOperations queued on stmt are
  *	run with SQL_ERROR, as PGAPI_ParamData does when the execution fails:
@@ -1605,6 +1638,8 @@ cancel_data_at_exec(StatementClass *stmt)
 {
 	StatementClass *estmt = stmt->execute_delegate ? stmt->execute_delegate : stmt;
 
+	/* before the callbacks, which may drop estmt and switch autocommit on */
+	abandon_putdata_lo(estmt);
 	estmt->data_at_exec = -1;
 	estmt->current_exec_param = -1;
 	estmt->put_data = FALSE;

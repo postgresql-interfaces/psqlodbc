@@ -1,0 +1,36 @@
+connected
+disconnecting
+connected
+cancel after 0 pieces: logged it, autocommit is on
+disconnecting
+connected
+rows logged: 1
+large objects left behind: 0
+disconnecting
+connected
+cancel after 1 pieces: logged it, autocommit is on
+disconnecting
+connected
+rows logged: 1
+large objects left behind: 0
+disconnecting
+connected
+rejected piece after 1 pieces: logged it, autocommit is on
+disconnecting
+connected
+rows logged: 1
+large objects left behind: 0
+disconnecting
+connected
+reusing the statement in autocommit mode
+Result set:
+BBBBBBBB
+large objects created: 1
+reusing the statement after a rollback in manual-commit mode
+committing after a cancel in manual-commit mode
+Result set:
+BBBBBBBB
+DDDDDDDD
+rows logged in the transactions: 2
+large objects created: 2
+disconnecting

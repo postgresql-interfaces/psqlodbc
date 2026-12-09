@@ -200,4 +200,5 @@ TESTBINS = exe/connect-test \
 	exe/sjis2004-backslash-test \
 	exe/savepoint-reload-lock-test \
 	exe/ird-describe-fail-test \
-	exe/need-data-rollback-test
+	exe/need-data-rollback-test \
+	exe/large-object-cancel-test

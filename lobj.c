@@ -13,8 +13,10 @@
  */
 
 #include "lobj.h"
+#include "misc.h"
 
 #include "connection.h"
+#include "qresult.h"
 
 
 OID
@@ -74,6 +76,37 @@ odbc_lo_close(ConnectionClass *conn, int fd)
 		return -1;
 	else
 		return retval;
+}
+
+
+/*
+ *	Remove a large object that the driver created and gives up. That
+ *	closes the descriptors open on it as well.
+ *
+ *	The query is not sent with CC_send_function(), whose failure aborts
+ *	the transaction in progress. ROLLBACK_ON_ERROR gives it a savepoint
+ *	of its own, except with Protocol=7.4-0, and the query skips an
+ *	object that a rollback has removed already.
+ */
+void
+odbc_lo_unlink(ConnectionClass *conn, OID lobjId)
+{
+	QResultClass *res;
+	char		cmd[128];
+
+	/* a failed transaction takes the object with it */
+	if (CC_is_in_error_trans(conn))
+		return;
+	/* pg_largeobject_metadata appeared in 9.0 */
+	if (PG_VERSION_GE(conn, 9.0))
+		SPRINTF_FIXED(cmd, "SELECT pg_catalog.lo_unlink(oid) "
+					  "FROM pg_catalog.pg_largeobject_metadata "
+					  "WHERE oid = %u", lobjId);
+	else
+		SPRINTF_FIXED(cmd, "SELECT pg_catalog.lo_unlink(%u)", lobjId);
+	res = CC_send_query(conn, cmd, NULL,
+						IGNORE_ABORT_ON_CONN | ROLLBACK_ON_ERROR, NULL);
+	QR_Destructor(res);
 }
 
 
