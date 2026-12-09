@@ -202,4 +202,5 @@ TESTBINS = exe/connect-test \
 	exe/ird-describe-fail-test \
 	exe/need-data-rollback-test \
 	exe/large-object-cancel-test \
-	exe/setpos-multirow-data-at-exec-test
+	exe/setpos-multirow-data-at-exec-test \
+	exe/bulk-error-autocommit-test

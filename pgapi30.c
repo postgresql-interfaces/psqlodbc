@@ -2907,6 +2907,17 @@ PGAPI_BulkOperations(HSTMT hstmt, SQLSMALLINT operationX)
 		return SQL_ERROR;
 	}
 
+	/* a refused call must leave the autocommit mode as it is */
+	if (SQL_ADD != s.operation)
+	{
+		if (!(bookmark = s.opts->bookmark) || !(bookmark->buffer))
+		{
+			SC_set_error(s.stmt, DESC_INVALID_OPTION_IDENTIFIER,
+						 "bookmark isn't specified", func);
+			return SQL_ERROR;
+		}
+	}
+
 	s.auto_commit_needed = FALSE;
 	if (SQL_FETCH_BY_BOOKMARK != s.operation)
 	{
@@ -2925,14 +2936,6 @@ PGAPI_BulkOperations(HSTMT hstmt, SQLSMALLINT operationX)
 				SC_set_error(s.stmt, STMT_EXEC_ERROR, "Could not commit before the bulk operation", func);
 				return SQL_ERROR;
 			}
-		}
-	}
-	if (SQL_ADD != s.operation)
-	{
-		if (!(bookmark = s.opts->bookmark) || !(bookmark->buffer))
-		{
-			SC_set_error(s.stmt, DESC_INVALID_OPTION_IDENTIFIER, "bookmark isn't specified", func);
-			return SQL_ERROR;
 		}
 	}
 
