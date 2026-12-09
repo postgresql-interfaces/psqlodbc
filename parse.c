@@ -1692,7 +1692,15 @@ parse_the_statement(StatementClass *stmt, BOOL check_hasoids, BOOL sqlsvr_check)
 		}
 		else
 			delimdsp[0] = '\0';
-		MYLOG(0, "unquoted=%d, quote=%d, dquote=%d, numeric=%d, delim='%s', token='%s', ptr='%s'\n", unquoted, quote, dquote, numeric, delimdsp, token, ptr);
+		/*
+		 * Log the offset of the rest of the statement, not its text:
+		 * the text, once per token, makes the log grow with the square
+		 * of the statement length.
+		 */
+		MYLOG(0, "unquoted=%d, quote=%d, dquote=%d, numeric=%d, "
+			  "delim='%s', token='%s', offset=" FORMAT_SSIZE_T "\n",
+			  unquoted, quote, dquote, numeric, delimdsp, token,
+			  (ssize_t) (ptr - stmt->statement));
 
 		old_blevel = blevel;
 		if (unquoted && blevel == 0)
@@ -2537,13 +2545,13 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 
 			/*
 			 * copy any other fields (if there are any) up past the
-			 * expansion
+			 * expansion, logged in one line: a line for each field
+			 * moved, for each star, makes the log grow with the square
+			 * of the number of stars.
 			 */
+			MYLOG(0, "moving fields after %d by %d\n", i, increased_cols);
 			for (j = irdflds->nfields - 1; j > i; j--)
-			{
-				MYLOG(0, "copying field %d to %d\n", j, increased_cols + j);
 				fi[increased_cols + j] = fi[j];
-			}
 			MYLOG(0, "done copying fields\n");
 
 			/* Set the new number of fields */
