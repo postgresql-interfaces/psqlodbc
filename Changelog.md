@@ -2,7 +2,13 @@
 
 Release notes for psqlODBC, converted from docs/release.html and docs/release-7.3.html.
 
-## Unreleased
+## 18.00.0009
+
+This release fixes the following vulnerabilities. All releases before 18.00.0009 are affected unless an entry gives a narrower range.
+
+- SQL injection through values the driver puts into SQL text (CVE-2026-149018, [GHSA-h27x-2q3q-8qpr](https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-h27x-2q3q-8qpr), CVSS 3.1 8.1 High)
+- Regressions in the fixes released in 18.00.0007 and 18.00.0008 (CVE-2026-149019, [GHSA-hc73-gc9f-2gmm](https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-hc73-gc9f-2gmm), CVSS 3.1 8.1 High)
+- Positioned writes and catalog results go to another user's objects (CVE-2026-149020, [GHSA-w9vc-3m7h-7jr5](https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-w9vc-3m7h-7jr5), CVSS 3.1 7.1 High)
 
 Fixes:
 
