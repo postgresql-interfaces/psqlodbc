@@ -32,6 +32,27 @@
 /* an ideographic space, another character with the same first byte */
 #define OTHER_CHAR		"\x81\x40"
 
+/*
+ * Return whether the server accepts standard_conforming_strings off. The
+ * backslash the server reads in this character ends a literal only with
+ * that setting off, and PostgreSQL 19 refuses it.
+ */
+static int
+server_allows_scs_off(void)
+{
+	SQLRETURN	rc;
+	HSTMT		hstmt = SQL_NULL_HSTMT;
+
+	test_connect();
+	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt);
+	CHECK_CONN_RESULT(rc, "failed to allocate stmt handle", conn);
+	rc = SQLExecDirect(hstmt,
+		(SQLCHAR *) "SET standard_conforming_strings TO off", SQL_NTS);
+	SQLFreeHandle(SQL_HANDLE_STMT, hstmt);
+	test_disconnect();
+	return SQL_SUCCEEDED(rc);
+}
+
 /* Run a statement on a connection to the default database, and leave it */
 static void
 exec_on_default_db(const char *sql)
@@ -150,6 +171,13 @@ main(int argc, char **argv)
 		return 0;
 	}
 #endif
+
+	if (!server_allows_scs_off())
+	{
+		printf("Skipped, the server refuses "
+			   "standard_conforming_strings off\n");
+		return 0;
+	}
 
 	exec_on_default_db("DROP DATABASE IF EXISTS " SJIS2004_DB);
 	exec_on_default_db("CREATE DATABASE " SJIS2004_DB " ENCODING 'UTF8' "
