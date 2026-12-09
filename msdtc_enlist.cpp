@@ -623,6 +623,14 @@ HRESULT IAsyncPG::RequestExec(DWORD type, HRESULT res)
 			if (econn = getLockedXAConn(), NULL != econn)
 			{
 				PgDtc_set_property(econn, inprogress, (void *) 1);
+				/*
+				 * After the session's transaction was rolled back or
+				 * lost, a prepare or commit would keep only the work of
+				 * the statements that ran after that. Roll that work
+				 * back too and vote no.
+				 */
+				if (PgDtc_get_property(econn, rolledBack))
+					res = E_FAIL;
 				if (E_FAIL == res)
 					PgDtc_one_phase_operation(econn, ABORT_GLOBAL_TRANSACTION);
 				else if (XACT_S_SINGLEPHASE == res)

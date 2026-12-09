@@ -43,6 +43,7 @@ enum {
 	,idleInGlobalTransaction	/* read-only */
 	,connected			/* read-only */
 	,prepareRequested
+	,rolledBack			/* read-only */
 };
 
 /* 	PgDtc_isolate option */

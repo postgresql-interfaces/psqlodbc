@@ -393,6 +393,7 @@ enum {
 	,DTC_REQUEST_EXECUTING	= (1L << 2)
 	,DTC_ISOLATED	= (1L << 3)
 	,DTC_PREPARE_REQUESTED	= (1L << 4)
+	,DTC_ROLLED_BACK	= (1L << 5)
 };
 #define	CC_set_dtc_clear(x)	((x)->gTranInfo = 0)
 #define	CC_set_dtc_enlisted(x)	((x)->gTranInfo |= (DTC_IN_PROGRESS | DTC_ENLISTED))
@@ -406,7 +407,20 @@ enum {
 #define	CC_is_dtc_prepareRequested(x)	(0 != ((x)->gTranInfo & DTC_PREPARE_REQUESTED))
 #define	CC_is_dtc_executing(x)	(0 != ((x)->gTranInfo & DTC_REQUEST_EXECUTING))
 #define	CC_set_dtc_isolated(x)	((x)->gTranInfo |= DTC_ISOLATED)
-#define	CC_is_idle_in_global_transaction(x)	(0 != ((x)->gTranInfo & DTC_PREPARE_REQUESTED) || (x)->gTranInfo == DTC_IN_PROGRESS)
+/*
+ * DTC_ROLLED_BACK records that the session's transaction ended without a
+ * commit while the connection was in a global transaction: it was lost
+ * with the connection, or it was rolled back and held the work of an
+ * earlier statement. The global transaction must abort.
+ * The flag does not change whether the connection is idle in the global
+ * transaction.
+ */
+#define	CC_set_dtc_rolled_back(x)	((x)->gTranInfo |= DTC_ROLLED_BACK)
+#define	CC_no_dtc_rolled_back(x)	((x)->gTranInfo &= (~DTC_ROLLED_BACK))
+#define	CC_is_dtc_rolled_back(x)	(0 != ((x)->gTranInfo & DTC_ROLLED_BACK))
+#define	CC_is_idle_in_global_transaction(x)	\
+	(0 != ((x)->gTranInfo & DTC_PREPARE_REQUESTED) || \
+	 ((x)->gTranInfo & (~DTC_ROLLED_BACK)) == DTC_IN_PROGRESS)
 #endif /* _HANDLE_ENLIST_IN_DTC_ */
 /* statement callback */
 #define CC_start_stmt(a)        ((a)->rbonerr = 0)
@@ -418,6 +432,9 @@ enum {
 #define CC_accessed_db(a)       (((a)->rbonerr & (1L << 3)) != 0)
 #define CC_start_rbpoint(a)     ((a)->rbonerr |= (1L << 4), (a)->internal_svp = 1)
 #define CC_started_rbpoint(a)   (((a)->rbonerr & (1L << 4)) != 0)
+/* the current statement found no transaction open */
+#define CC_set_stmt_began_trans(a)	((a)->rbonerr |= (1L << 5))
+#define CC_stmt_began_trans(a)	(((a)->rbonerr & (1L << 5)) != 0)
 
 /*	prototypes */
 ConnectionClass *CC_Constructor(void);

@@ -945,6 +945,9 @@ MYLOG(DETAIL_LOG_LEVEL, " %p->accessed=%d opt=%u in_progress=%u prev=%u\n", conn
 		case STMT_TYPE_TRANSACTION:
 			return ret;
 	}
+	/* A transaction this statement opens holds only its work. */
+	if (!CC_is_in_trans(conn))
+		CC_set_stmt_began_trans(conn);
 	/*
 	 * Every statement that reaches here needs a SAVEPOINT of its own,
 	 * including one whose predecessor only read: skipping it on the

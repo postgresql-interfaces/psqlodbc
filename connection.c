@@ -1940,6 +1940,21 @@ MYLOG(0, "entering opt=%x\n", opt);
 			CC_set_no_trans(conn);
 			CC_set_no_manual_trans(conn);
 			set_no_trans = TRUE;
+#ifdef	_HANDLE_ENLIST_IN_DTC_
+			/*
+			 * The work of the global transaction on this session is
+			 * gone, and a later statement starts a local transaction
+			 * that the global transaction must not commit. A rollback
+			 * of a transaction that began with the current statement
+			 * discards only that statement, as a ROLLBACK TO SAVEPOINT
+			 * does, so the later statements are the work of the
+			 * global transaction. A lost session cannot run them, and
+			 * its vote must be no.
+			 */
+			if (CC_is_in_global_trans(conn) &&
+				(0 != (opt & CONN_DEAD) || !CC_stmt_began_trans(conn)))
+				CC_set_dtc_rolled_back(conn);
+#endif /* _HANDLE_ENLIST_IN_DTC_ */
 			/* the ROLLBACK also undid SET statement_timeout */
 			if (conn->stmt_timeout_set_in_trans)
 			{
@@ -4030,7 +4045,10 @@ DLL_DECLARE void PgDtc_set_async(void *self, void *async)
 	if (!conn)	return;
 	CONNLOCK_ACQUIRE(conn);
 	if (NULL != async)
+	{
 		CC_set_autocommit(conn, FALSE);
+		CC_no_dtc_rolled_back(conn);
+	}
 	else
 		SYNC_AUTOCOMMIT(conn);
 	conn->asdum = async;
@@ -4109,6 +4127,9 @@ DLL_DECLARE int PgDtc_get_property(void *self, int property)
 		case prepareRequested:
 			ret = CC_is_dtc_prepareRequested(conn);
 			break;
+		case rolledBack:
+			ret = CC_is_dtc_rolled_back(conn);
+			break;
 	}
 	CONNLOCK_RELEASE(conn);
 	return ret;
@@ -4166,6 +4187,7 @@ PgDtc_two_phase_operation(void *self, int operation, const char *gxid)
 	ConnectionClass *conn = (ConnectionClass *) self;
 	QResultClass	*qres;
 	BOOL	ret = TRUE;
+	BOOL	was_in_trans = CC_is_in_trans(conn);
 	char		cmd[512];
 
 	switch (operation)
@@ -4184,6 +4206,20 @@ PgDtc_two_phase_operation(void *self, int operation, const char *gxid)
 	qres = CC_send_query(conn, cmd, NULL, 0, NULL);
 	if (!QR_command_maybe_successful(qres))
 		ret = FALSE;
+	/*
+	 * PREPARE TRANSACTION of a transaction that had already failed
+	 * succeeds with the tag ROLLBACK, as COMMIT does: the work is gone.
+	 * The server sends the same tag when no transaction was open, and an
+	 * enlisted session that ran no statements keeps its yes vote.
+	 */
+	else if (PREPARE_TRANSACTION == operation && was_in_trans &&
+			 QR_command_rolled_back(qres))
+	{
+		CC_set_error(conn, CONN_EXEC_ERROR,
+					 "The transaction had failed and was rolled back "
+					 "instead of prepared", __FUNCTION__);
+		ret = FALSE;
+	}
 	QR_Destructor(qres);
 	return ret;
 }
