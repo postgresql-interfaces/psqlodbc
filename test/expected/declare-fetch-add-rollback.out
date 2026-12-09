@@ -1,0 +1,14 @@
+connected
+row 110: item 110
+add 'item 5': rejected
+add 'first added': ok
+add 'second added': ok
+row 123: first added
+row 124: second added
+row 125: no data
+row 123: first added
+deleted 'first added'
+added rows left in the table:
+Result set:
+second added
+disconnecting

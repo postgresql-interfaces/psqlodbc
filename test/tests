@@ -208,4 +208,6 @@ TESTBINS = exe/connect-test \
 	exe/cursor-close-commit-test \
 	exe/declare-fetch-aborted-trans-test \
 	exe/query-timeout-cursor-test \
-	exe/setpos-add-status-test
+	exe/setpos-add-status-test \
+	exe/setpos-add-status-test \
+	exe/declare-fetch-add-rollback-test

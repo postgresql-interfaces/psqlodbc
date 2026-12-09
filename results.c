@@ -3169,6 +3169,16 @@ MYLOG(DETAIL_LOG_LEVEL, "do %d(%d)\n", i, rollback[i].option);
 			/* RemoveUpdatedAfterTheKey(res, index, &keys); is no longer needed? */
 			RemoveUpdated(res, index);
 		}
+		/*
+		 * A row added through a cursor is logged with a negative index:
+		 * its place among the added rows (see AddAdded()).
+		 * SC_pos_newload() may also have stored the row in the cache.
+		 * The global index lets the row be dropped from the cache too;
+		 * otherwise the keys and the data of the rows added later no
+		 * longer belong to the same rows.
+		 */
+		if (index < 0 && SQL_ADD == rollback[i].option)
+			index = res->num_total_read - index - 1;
 		status = 0;
 		kres_is_valid = FALSE;
 		if (index >= 0)
