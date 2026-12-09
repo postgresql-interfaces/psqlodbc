@@ -8,4 +8,15 @@ Error while executing the query
 
 54011=ERROR: target lists can have at most 1664 entries;
 Error while executing the query
+40 stars over 1000 columns: execute failed
+
+54011=ERROR: target lists can have at most 1664 entries;
+Error while executing the query
+disconnecting
+connected
+one star, parsed: 200 columns
+40 stars over 1000 columns, parsed: describe failed
+
+54011=ERROR: target lists can have at most 1664 entries;
+No query has been executed with that handle
 disconnecting

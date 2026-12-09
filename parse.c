@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 
 #include "statement.h"
 #include "connection.h"
@@ -2493,14 +2494,30 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 
 			else
 			{	/* The star represents all tables */
-				/* Calculate the total number of columns after expansion */
-				for (k = 0; k < stmt->ntab; k++)
+				/*
+				 * Calculate the total number of columns after expansion.
+				 * It needn't be exact once it is over SHRT_MAX, and
+				 * stopping there keeps the int from overflowing.
+				 */
+				for (k = 0; k < stmt->ntab && total_cols <= SHRT_MAX; k++)
 					total_cols += (int) QR_get_num_cached_tuples(ti[k]->col_info->result);
 			}
 			increased_cols = total_cols - 1;
 
 			/* Allocate some more field pointers if necessary */
 			new_size = irdflds->nfields + increased_cols;
+
+			/*
+			 * SQLNumResultCols() reports the number of result columns
+			 * in a SQLSMALLINT. A parse that gives more fields fails
+			 * before they are allocated, and the statement is left to
+			 * the server.
+			 */
+			if (new_size > SHRT_MAX)
+			{
+				SC_set_parse_status(stmt, STMT_PARSE_FATAL);
+				goto cleanup;
+			}
 
 			MYLOG(0, "k=%d, increased_cols=%d, allocated_size=%d, new_size=%d\n", k, increased_cols, allocated_size, new_size);
 
