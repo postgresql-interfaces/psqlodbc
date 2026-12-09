@@ -5671,6 +5671,28 @@ PGAPI_ForeignKeys(HSTMT hstmt,
 }
 
 
+/*
+ * Set a field of a catalog result built here to a name that the server
+ * sent, cut to MAX_INFO_STRING - 1 bytes, as the catalog functions that
+ * read names into MAX_INFO_STRING buffers cut them. PGAPI_ProcedureColumns()
+ * and PGAPI_TablePrivileges() repeat each name in many rows, and the server
+ * chooses both the names and the number of rows, so an uncut name takes
+ * memory in proportion to both. A NULL name sets a NULL field.
+ */
+static void
+set_tuplefield_name(TupleField *tuple_field, const char *name)
+{
+	char	buf[MAX_INFO_STRING];
+
+	if (!name)
+	{
+		set_tuplefield_null(tuple_field);
+		return;
+	}
+	strncpy_null(buf, name, sizeof(buf));
+	set_tuplefield_string(tuple_field, buf);
+}
+
 #define	PRORET_COUNT
 #define	DISPLAY_ARGNAME
 static BOOL
@@ -5904,8 +5926,9 @@ MYLOG(0, "atttypid=%s\n", atttypid ? atttypid : "(null)");
 					goto cleanup;
 				}
 				set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_CAT], CurrCat(conn));
-				set_nullfield_string(&tuple[PROCOLS_PROCEDURE_SCHEM], schema_name);
-				set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_NAME], procname);
+				set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_SCHEM],
+									schema_name);
+				set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_NAME], procname);
 				set_tuplefield_string(&tuple[PROCOLS_COLUMN_NAME], NULL_STRING);
 				set_tuplefield_int2(&tuple[PROCOLS_COLUMN_TYPE], SQL_RETURN_VALUE);
 				set_tuplefield_int2(&tuple[PROCOLS_DATA_TYPE], PGTYPE_TO_CONCISE_TYPE(conn, pgtype));
@@ -6013,8 +6036,9 @@ MYLOG(0, "atttypid=%s\n", atttypid ? atttypid : "(null)");
 					goto cleanup;
 				}
 				set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_CAT], CurrCat(conn));
-				set_nullfield_string(&tuple[PROCOLS_PROCEDURE_SCHEM], schema_name);
-				set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_NAME], procname);
+				set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_SCHEM],
+									schema_name);
+				set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_NAME], procname);
 				if (proargnames)
 				{
 					*delim = '\0';
@@ -6084,8 +6108,9 @@ MYLOG(0, "atttypid=%s\n", atttypid ? atttypid : "(null)");
 				goto cleanup;
 			}
 			set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_CAT], CurrCat(conn));
-			set_nullfield_string(&tuple[PROCOLS_PROCEDURE_SCHEM], schema_name);
-			set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_NAME], procname);
+			set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_SCHEM],
+								schema_name);
+			set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_NAME], procname);
 			set_tuplefield_string(&tuple[PROCOLS_COLUMN_NAME], attname);
 			set_tuplefield_int2(&tuple[PROCOLS_COLUMN_TYPE], bRetset ? SQL_RESULT_COL : SQL_PARAM_OUTPUT);
 			set_tuplefield_int2(&tuple[PROCOLS_DATA_TYPE], PGTYPE_TO_CONCISE_TYPE(conn, typid));
@@ -6553,14 +6578,15 @@ MYLOG(0, "guid=%s\n", uid);
 				}
 				tuple = QR_AddNew(res);
 				set_tuplefield_string(&tuple[TABPRIV_TABLE_CAT], CurrCat(conn));
-				set_tuplefield_string(&tuple[TABPRIV_TABLE_SCHEM], GET_SCHEMA_NAME(schnm));
-				set_tuplefield_string(&tuple[TABPRIV_TABLE_NAME], reln);
+				set_tuplefield_name(&tuple[TABPRIV_TABLE_SCHEM],
+									GET_SCHEMA_NAME(schnm));
+				set_tuplefield_name(&tuple[TABPRIV_TABLE_NAME], reln);
 				if (su || sys)
 					set_tuplefield_string(&tuple[TABPRIV_GRANTOR], "_SYSTEM");
 				else
-					set_tuplefield_string(&tuple[TABPRIV_GRANTOR], owner);
+					set_tuplefield_name(&tuple[TABPRIV_GRANTOR], owner);
 				MYLOG(0, "user=%s\n", user);
-				set_tuplefield_string(&tuple[TABPRIV_GRANTEE], user);
+				set_tuplefield_name(&tuple[TABPRIV_GRANTEE], user);
 				switch (useracl[j][k])
 				{
 					case 'a':
