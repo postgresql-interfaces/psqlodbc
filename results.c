@@ -4137,6 +4137,18 @@ QR_get_rowstart_in_cache(res), SC_get_rowset_start(stmt), stmt->options.cursor_t
 					res->count_keyset_allocated = tuple_size;
 				}
 				KeySetSet(tuple_new, qres->num_fields, res->num_key_fields, res->keyset + kres_ridx, TRUE);
+				/*
+				 * The status is set here, where the place of the key is
+				 * known. The number of rows in the result does not give
+				 * that place: the added rows are counted only once the
+				 * end of the result is known, and the key is not always
+				 * stored.
+				 */
+				res->keyset[kres_ridx].status = SQL_ROW_ADDED;
+				if (CC_is_in_trans(SC_get_conn(stmt)))
+					res->keyset[kres_ridx].status |= CURS_SELF_ADDING;
+				else
+					res->keyset[kres_ridx].status |= CURS_SELF_ADDED;
 				res->num_cached_keys++;
 			}
 			if (appendData)
@@ -4843,23 +4855,6 @@ pos_add_callback(RETCODE retcode, void *para)
 		SC_error_copy(s->stmt, s->qstmt, TRUE);
 	PGAPI_FreeStmt((HSTMT) s->qstmt, SQL_DROP);
 	s->qstmt = NULL;
-	if (SQL_SUCCESS == ret && s->res->keyset)
-	{
-		SQLLEN	global_ridx = QR_get_num_total_tuples(s->res) - 1;
-		ConnectionClass	*conn = SC_get_conn(s->stmt);
-		SQLLEN	kres_ridx;
-		UWORD	status = SQL_ROW_ADDED;
-
-		if (CC_is_in_trans(conn))
-			status |= CURS_SELF_ADDING;
-		else
-			status |= CURS_SELF_ADDED;
-		kres_ridx = GIdx2KResIdx(global_ridx, s->stmt, s->res);
-		if (kres_ridx >= 0 && kres_ridx < s->res->num_cached_keys)
-		{
-			s->res->keyset[kres_ridx].status = status;
-		}
-	}
 	if (s->irdflds->rowStatusArray)
 	{
 		switch (ret)

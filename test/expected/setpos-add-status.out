@@ -1,0 +1,20 @@
+connected
+-- delete the last row read, add a row, fetch the row after the deleted one
+positioned on id=10
+deleted id=10
+added id=101
+prior row is id=9
+next row is id=11
+-- add a row, update the row the cursor is on
+positioned on id=10
+added id=102
+row updated
+disconnecting
+connected
+-- delete the last row, add a row the table doesn't take, fetch the deleted row
+positioned on id=15
+deleted id=15
+tried to add id=-1
+prior row is id=14
+no next row
+disconnecting
