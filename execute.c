@@ -1012,6 +1012,7 @@ DiscardStatementSvp(StatementClass *stmt, RETCODE ret, BOOL errorOnly)
 {
 	CSTR	func = "DiscardStatementSvp";
 	ConnectionClass	*conn = SC_get_conn(stmt);
+	StatementClass	*estmt;
 	BOOL	start_stmt = FALSE;
 
 MYLOG(DETAIL_LOG_LEVEL, "entering %p->accessed=%d is_in=%d is_rb=%d is_tc=%d\n", conn, CC_accessed_db(conn),
@@ -1021,6 +1022,30 @@ CC_is_in_trans(conn), SC_is_rb_stmt(stmt), SC_is_tc_stmt(stmt));
 	switch (ret)
 	{
 		case SQL_NEED_DATA:
+			/*
+			 * The rollback point and the lock of this call end with it,
+			 * although the execution goes on when the data arrives. The
+			 * rollback state is the connection's, so a statement that
+			 * runs on another handle in the meantime would take the
+			 * rollback point for its own and, when it fails, roll back
+			 * the rows this execution has reported as done. The state
+			 * of a call in progress on another thread is left alone.
+			 * SQLSetPos and SQLBulkOperations take the lock on their
+			 * delegate statement.
+			 */
+			if (TRY_ENTER_CONN_CS(conn))
+			{
+				CC_start_stmt(conn);
+				LEAVE_CONN_CS(conn);
+			}
+			for (estmt = stmt; estmt; estmt = estmt->execute_delegate)
+			{
+				if (estmt->lock_CC_for_rb)
+				{
+					estmt->lock_CC_for_rb = FALSE;
+					LEAVE_CONN_CS(conn);
+				}
+			}
 			break;
 		case SQL_ERROR:
 			start_stmt = TRUE;
@@ -2038,6 +2063,17 @@ PGAPI_PutData(HSTMT hstmt,
 		/* if (current_iparam->SQLType == SQL_LONGVARBINARY) */
 		if (handling_lo)
 		{
+			/*
+			 * The call that returned SQL_NEED_DATA has ended its rollback
+			 * point. The large object functions below need one of this
+			 * call, or an error in them aborts the whole transaction.
+			 */
+			if (CC_is_in_trans(conn) &&
+				SQL_ERROR == SetStatementSvp(stmt, 0))
+			{
+				retval = SQL_ERROR;
+				goto cleanup;
+			}
 			/* begin transaction if needed */
 			if (!CC_is_in_trans(conn))
 			{
