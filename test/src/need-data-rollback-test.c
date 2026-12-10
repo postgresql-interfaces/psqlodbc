@@ -119,7 +119,7 @@ static THREAD_FUNC
 finish_upload(void *arg)
 {
 	SQLRETURN	rc;
-	PTR			token;
+	PTR			token = NULL;
 
 	rc = SQLParamData(hupload, &token);
 	if (SQL_NEED_DATA != rc)
@@ -159,7 +159,7 @@ int main(int argc, char **argv)
 	SQLUSMALLINT status[ROWS];
 	SQLLEN		lo_ind = SQL_DATA_AT_EXEC;
 	char		body[16];
-	PTR			token;
+	PTR			token = NULL;
 	int			row;
 
 	/*

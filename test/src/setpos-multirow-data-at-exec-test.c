@@ -28,7 +28,7 @@ static SQLULEN rows_fetched;
 static void
 send_notes(SQLRETURN rc)
 {
-	PTR			token;
+	PTR			token = NULL;
 
 	if (rc == SQL_NEED_DATA)
 		rc = SQLParamData(hstmt, &token);

@@ -108,7 +108,7 @@ static void
 upload(HSTMT hstmt, char *piece, int pieces, int ending)
 {
 	SQLRETURN	rc;
-	SQLPOINTER	param_id;
+	SQLPOINTER	param_id = NULL;
 	int			i;
 
 	rc = SQLExecute(hstmt);
