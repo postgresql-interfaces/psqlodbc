@@ -3376,7 +3376,6 @@ positioned_load(StatementClass *stmt, UInt4 flag, const UInt4 *oidint, const cha
 	BOOL	latest = ((flag & LATEST_TUPLE_LOAD) != 0);
 	TABLE_INFO	*ti = stmt->ti[0];
 	const char *bestqual = GET_NAME(ti->bestqual);
-	const ssize_t	from_pos = stmt->load_from_pos;
 	const char *load_stmt = stmt->load_statement;
 
 MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->bestitem), SAFE_NAME(ti->bestqual));
@@ -3398,6 +3397,14 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 			SC_set_error(stmt, STMT_EXEC_ERROR, ROW_TABLE_NOT_FOUND, func);
 			goto cleanup;
 		}
+		/*
+		 * The row is read through the statement's own FROM clause. The
+		 * select list is written for it, and '*' follows the column order
+		 * of the table named there, which a child need not share. When
+		 * bestqual is set, its condition on tableoid picks the child.
+		 * The conditions start on a new line, so a '--' comment at the
+		 * end of load_stmt does not take them in.
+		 */
 		if (tidval)
 		{
 			if (latest)
@@ -3406,10 +3413,9 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 				char	*lit_table = identifierEscape((const SQLCHAR *) quoted_table, SQL_NTS, SC_get_conn(stmt), NULL, -1, FALSE);
 
 				printfPQExpBuffer(&selstr,
-					 "%.*sfrom %s where ctid ="
+					 "%s\nwhere ctid ="
 					 " (select pg_catalog.currtid2(%s'%s', '%s'))",
-					 (int) from_pos, load_stmt,
-					 quoted_table,
+					 load_stmt,
 					 CC_literal_prefix(SC_get_conn(stmt)),
 					 lit_table ? lit_table : "",
 					 tidval);
@@ -3417,13 +3423,14 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 					free(lit_table);
 			}
 			else
-				printfPQExpBuffer(&selstr, "%.*sfrom %s where ctid = '%s'", (int) from_pos, load_stmt, quoted_table, tidval);
+				printfPQExpBuffer(&selstr, "%s\nwhere ctid = '%s'",
+								  load_stmt, tidval);
 		}
 		else if ((flag & USE_INSERTED_TID) != 0)
 			printfPQExpBuffer(&selstr,
-				"%.*sfrom %s where ctid ="
+				"%s\nwhere ctid ="
 				" (select pg_catalog.currtid(0, '(0,0)'))",
-				(int) from_pos, load_stmt, quoted_table);
+				load_stmt);
 		/*
 		else if (bestitem && oidint)
 		{
@@ -3897,7 +3904,7 @@ static SQLLEN LoadFromKeyset_inh(StatementClass *stmt, QResultClass * res, int r
 	PQExpBufferData	qval = {0};
 	int	keys_per_fetch = 10;
 	const char *load_stmt = stmt->load_statement;
-	const ssize_t	from_pos = stmt->load_from_pos;
+	const char *bestqual = GET_NAME(stmt->ti[0]->bestqual);
 
 MYLOG(0, "entering in rows_per_fetch=%d limitrow=" FORMAT_LEN "\n", rows_per_fetch, limitrow);
 	new_oid = 0;
@@ -4011,8 +4018,22 @@ MYLOG(0, "entering in rows_per_fetch=%d limitrow=" FORMAT_LEN "\n", rows_per_fet
 							 __FUNCTION__);
 				goto cleanup;
 			}
-			printfPQExpBuffer(&qval, "%.*sfrom %s where ctid in (",
-							  (int) from_pos, load_stmt, quoted_table);
+			/*
+			 * The rows are read through the statement's own FROM clause,
+			 * as in positioned_load(). When bestqual is set, its
+			 * condition on tableoid picks the child.
+			 * The table name from ti_quote() is not used in the query.
+			 * The call is made for its check: when the cursor's table
+			 * oid is known, ti_quote() refuses a row whose table is not
+			 * that table or one of its descendants.
+			 */
+			printfPQExpBuffer(&qval, "%s\nwhere ", load_stmt);
+			if (bestqual && 0 != new_oid)
+			{
+				appendPQExpBuffer(&qval, bestqual, new_oid);
+				appendPQExpBufferStr(&qval, " and ");
+			}
+			appendPQExpBufferStr(&qval, "ctid in (");
 		}
 		if (new_oid != oid)
 			oid = new_oid;
