@@ -1,0 +1,21 @@
+case: error on row 5
+connected
+reading: SQLSTATE=22012
+SELECT 1 after closing: ok
+SQLEndTran(SQL_ROLLBACK) returned 0
+SELECT 1 after SQLEndTran: ok
+disconnecting
+case: error on row 50
+connected
+reading: SQLSTATE=22012
+SELECT 1 after closing: ok
+SQLEndTran(SQL_ROLLBACK) returned 0
+SELECT 1 after SQLEndTran: ok
+disconnecting
+case: error in nested query
+connected
+nested query: SQLSTATE=22012
+SELECT 1 after closing: ok
+SQLEndTran(SQL_ROLLBACK) returned 0
+SELECT 1 after SQLEndTran: ok
+disconnecting
