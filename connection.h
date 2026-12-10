@@ -515,7 +515,10 @@ enum {
 /* CC_on_abort options */
 #define	NO_TRANS		1L
 #define	CONN_DEAD		(1L << 1) /* connection is no longer valid */
-/* the session's statement_timeout is unknown, SC_execute() must SET it */
+/*
+ * the session's statement_timeout is unknown, SC_apply_query_timeout()
+ * must SET it
+ */
 #define	STMT_TIMEOUT_UNKNOWN	((SQLULEN) -1)
 
 /*

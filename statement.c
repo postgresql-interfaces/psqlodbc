@@ -2292,6 +2292,46 @@ MYLOG(DETAIL_LOG_LEVEL, "curt=" FORMAT_LEN "\n", curt);
 }
 
 
+/*
+ *	If the session query timeout setting differs from the statement one,
+ *	change it. The setting belongs to the session, which all statements of
+ *	the connection share, so every query sent for a statement needs this
+ *	first: another statement may have changed the setting in between.
+ */
+void
+SC_apply_query_timeout(StatementClass *self)
+{
+	ConnectionClass *conn = SC_get_conn(self);
+	SQLULEN		stmt_timeout;
+
+	stmt_timeout = conn->connInfo.ignore_timeout ? 0 :
+		self->options.stmt_timeout;
+	if (conn->stmt_timeout_in_effect != stmt_timeout)
+	{
+		char query[64];
+		QResultClass *res;
+
+		SPRINTF_FIXED(query, "SET statement_timeout = %d",
+				 (int) stmt_timeout * 1000);
+		res = CC_send_query(conn, query, NULL, 0, NULL);
+		if (QR_command_maybe_successful(res))
+		{
+			/*
+			 * SET is transactional. When it is issued inside a
+			 * transaction, a ROLLBACK brings back the value the
+			 * session had before, so remember it (see CC_on_abort()).
+			 */
+			if (CC_is_in_trans(conn) && !conn->stmt_timeout_set_in_trans)
+			{
+				conn->stmt_timeout_before_trans = conn->stmt_timeout_in_effect;
+				conn->stmt_timeout_set_in_trans = 1;
+			}
+			conn->stmt_timeout_in_effect = stmt_timeout;
+		}
+		QR_Destructor(res);
+	}
+}
+
 #include "dlg_specific.h"
 RETCODE
 SC_execute(StatementClass *self)
@@ -2311,7 +2351,6 @@ SC_execute(StatementClass *self)
 	BOOL		useCursor, isSelectType;
 	int		errnum_sav = STMT_OK, errnum;
 	char		*errmsg_sav = NULL;
-	SQLULEN		stmt_timeout;
 	QResultHold	rhold = {0};
 
 	conn = SC_get_conn(self);
@@ -2404,35 +2443,7 @@ SC_execute(StatementClass *self)
 		qflag |= GO_INTO_TRANSACTION;
 	}
 
-	/*
-	 * If the session query timeout setting differs from the statement one,
-	 * change it.
-	 */
-	stmt_timeout = conn->connInfo.ignore_timeout ? 0 : self->options.stmt_timeout;
-	if (conn->stmt_timeout_in_effect != stmt_timeout)
-	{
-		char query[64];
-		QResultClass *res;
-
-		SPRINTF_FIXED(query, "SET statement_timeout = %d",
-				 (int) stmt_timeout * 1000);
-		res = CC_send_query(conn, query, NULL, 0, NULL);
-		if (QR_command_maybe_successful(res))
-		{
-			/*
-			 * SET is transactional. When it is issued inside a
-			 * transaction, a ROLLBACK brings back the value the
-			 * session had before, so remember it (see CC_on_abort()).
-			 */
-			if (CC_is_in_trans(conn) && !conn->stmt_timeout_set_in_trans)
-			{
-				conn->stmt_timeout_before_trans = conn->stmt_timeout_in_effect;
-				conn->stmt_timeout_set_in_trans = 1;
-			}
-			conn->stmt_timeout_in_effect = stmt_timeout;
-		}
-		QR_Destructor(res);
-	}
+	SC_apply_query_timeout(self);
 
 	if (!SC_SetExecuting(self, TRUE))
 	{
@@ -3106,6 +3117,7 @@ RequestStart(StatementClass *stmt, ConnectionClass *conn, const char *func)
 		 * (see CC_send_query_append).
 		 */
 		conn->opt_in_progress &= svpopt;
+		SC_apply_query_timeout(stmt);
 		return TRUE;
 	}
 	if (SQL_ERROR == SetStatementSvp(stmt, svpopt))
@@ -3116,6 +3128,14 @@ RequestStart(StatementClass *stmt, ConnectionClass *conn, const char *func)
 		SC_set_error_if_not_set(stmt, STMT_INTERNAL_ERROR, emsg, func);
 		return FALSE;
 	}
+
+	/*
+	 * The Parse and Describe sent before execution run under the
+	 * statement's timeout too. The SET goes after SetStatementSvp(), which
+	 * locks the connection: until then a statement on another thread can
+	 * change the session's timeout between the SET and the Parse.
+	 */
+	SC_apply_query_timeout(stmt);
 
 	/*
 	 * In auto-commit mode, begin a new transaction implicitly if no

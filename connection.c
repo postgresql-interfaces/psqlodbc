@@ -1895,8 +1895,9 @@ void	CC_on_commit(ConnectionClass *conn)
 	 * every clean transition to idle comes here, including the one
 	 * CC_abort() relies on. There is no way to tell them apart from
 	 * here, so the server-side value must be treated as unknown. Any
-	 * guess can disagree with the server, and SC_execute() skips the SET
-	 * a statement needs whenever its timeout equals the wrong guess.
+	 * guess can disagree with the server, and SC_apply_query_timeout()
+	 * skips the SET a statement needs whenever its timeout equals the
+	 * wrong guess.
 	 */
 	if (conn->stmt_timeout_set_in_trans)
 	{
@@ -1985,8 +1986,8 @@ MYLOG(0, "entering\n");
 	CONNLOCK_ACQUIRE(conn);
 	/*
 	 * ROLLBACK TO SAVEPOINT undoes SET statement_timeout when the SET
-	 * came after the savepoint. We don't know, so have SC_execute()
-	 * issue it again.
+	 * came after the savepoint. We don't know, so have
+	 * SC_apply_query_timeout() issue it again.
 	 */
 	if (conn->stmt_timeout_set_in_trans)
 		conn->stmt_timeout_in_effect = STMT_TIMEOUT_UNKNOWN;
@@ -2257,6 +2258,14 @@ CC_send_query_append(ConnectionClass *self, const char *query, QueryInfo *qi, UD
 		CLEANUP_FUNC_CONN_CS(func_cs_count, self);
 		return rhold;
 	}
+
+	/*
+	 * A query sent for a statement runs under that statement's
+	 * SQL_ATTR_QUERY_TIMEOUT. The later FETCHes of a cursor, a positioned
+	 * DELETE and the reload of a row come here without SC_execute().
+	 */
+	if (stmt)
+		SC_apply_query_timeout(stmt);
 
 	/*
 	 *	In case the round trip time can be ignored, the query

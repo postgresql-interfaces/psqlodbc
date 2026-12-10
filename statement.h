@@ -582,6 +582,7 @@ void		SC_set_rowset_start(StatementClass *self, SQLLEN, BOOL);
 void		SC_inc_rowset_start(StatementClass *self, SQLLEN);
 void		SC_free_processed_statements(StatementClass *self);
 RETCODE		SC_initialize_stmts(StatementClass *self, BOOL);
+void		SC_apply_query_timeout(StatementClass *self);
 RETCODE		SC_execute(StatementClass *self);
 RETCODE		SC_fetch(StatementClass *self);
 void		SC_free_params(StatementClass *self, char option);

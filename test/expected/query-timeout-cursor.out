@@ -1,0 +1,13 @@
+-- later FETCH of a declare/fetch cursor
+connected
+no timeout after a statement with timeout 1: 30 rows fetched, fetch not cancelled
+timeout 1 after a statement without timeout: 20 rows fetched, fetch cancelled with SQLSTATE 57014
+disconnecting
+-- DELETE of SQLSetPos
+connected
+timeout 1 after a statement without timeout: SQLSetPos(SQL_DELETE) cancelled with SQLSTATE 57014
+disconnecting
+-- Parse before the execution
+connected
+timeout 1 after a statement without timeout: SQLNumResultCols cancelled with SQLSTATE 57014
+disconnecting
