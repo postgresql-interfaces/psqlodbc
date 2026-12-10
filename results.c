@@ -2177,8 +2177,11 @@ PGAPI_MoreResults(HSTMT hstmt)
 	}
 	else
 	{
-		PGAPI_FreeStmt(hstmt, SQL_CLOSE);
-		ret = SQL_NO_DATA_FOUND;
+		/* closing the cursor may have to commit, and that can fail */
+		if (SQL_ERROR == PGAPI_FreeStmt(hstmt, SQL_CLOSE))
+			ret = SQL_ERROR;
+		else
+			ret = SQL_NO_DATA_FOUND;
 	}
 	MYLOG(0, "leaving %d\n", ret);
 	return ret;

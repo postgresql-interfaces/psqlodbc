@@ -204,4 +204,5 @@ TESTBINS = exe/connect-test \
 	exe/large-object-cancel-test \
 	exe/setpos-multirow-data-at-exec-test \
 	exe/bulk-error-autocommit-test \
-	exe/positioned-update-rollback-test
+	exe/positioned-update-rollback-test \
+	exe/cursor-close-commit-test

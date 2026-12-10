@@ -1,0 +1,64 @@
+connected
+disconnecting
+connected
+disconnecting
+connected
+INSERT while a cursor is open: reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+SQL_AUTOCOMMIT_OFF while a cursor is open: reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+SQLCloseCursor: reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+SQLFreeStmt(SQL_CLOSE): reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+SQLMoreResults: reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+SQLEndTran after the connection was lost: reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+INSERT while a cursor is open: reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+SQL_AUTOCOMMIT_OFF while a cursor is open: reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+SQLCloseCursor: reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+SQLFreeStmt(SQL_CLOSE): reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+SQLMoreResults: reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting
+connected
+SQLEndTran after the connection was lost: reported an error; rows committed: 0
+disconnecting
+connected
+disconnecting

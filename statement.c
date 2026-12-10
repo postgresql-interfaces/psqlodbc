@@ -1202,6 +1202,8 @@ SC_recycle_statement(StatementClass *self)
 {
 	CSTR	func = "SC_recycle_statement";
 	ConnectionClass *conn;
+	QResultClass	*res;
+	BOOL	closed = TRUE;
 
 	MYLOG(0, "entering self=%p\n", self);
 
@@ -1244,7 +1246,19 @@ SC_recycle_statement(StatementClass *self)
 	 * Free any cursors before the parsed table/field information.
 	 * Closing a cursor talks to the server and the reply may start
 	 * rollback processing, which still needs this statement's table info.
+	 *
+	 * In autocommit mode, closing the last cursor also commits. The
+	 * cursors are closed here, under the conditions of QR_close_result(),
+	 * because destroying the results closes them too but cannot report
+	 * that the commit failed.
 	 */
+	for (res = SC_get_Result(self); res; res = QR_nextr(res))
+	{
+		if (conn->pqconn &&
+			(CC_is_in_trans(conn) || QR_is_withhold(res)) &&
+			!QR_close(res))
+			closed = FALSE;
+	}
 	if (SC_get_Result(self))
 		SC_set_Result(self, NULL);
 
@@ -1296,6 +1310,14 @@ MYLOG(DETAIL_LOG_LEVEL, "statement=%p ommitted=0\n", self);
 	self->options.keyset_size = self->options_orig.keyset_size;
 	self->options.maxLength = self->options_orig.maxLength;
 	self->options.maxRows = self->options_orig.maxRows;
+
+	if (!closed)
+	{
+		/* recycled all the same; the connection's error has the cause */
+		SC_set_error(self, STMT_EXEC_ERROR, "Could not close the cursor",
+					 func);
+		return FALSE;
+	}
 
 	return TRUE;
 }

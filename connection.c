@@ -51,7 +51,7 @@
 								 * at a time */
 
 static SQLRETURN CC_lookup_lo(ConnectionClass *self);
-static int  CC_close_eof_cursors(ConnectionClass *self);
+static BOOL CC_close_eof_cursors(ConnectionClass *self);
 
 static void LIBPQ_update_transaction_status(ConnectionClass *self);
 
@@ -491,9 +491,22 @@ CC_commit(ConnectionClass *self)
 	char	ret = TRUE;
 	if (CC_is_in_trans(self))
 	{
-		if (!CC_is_in_error_trans(self))
-			CC_close_eof_cursors(self);
-		if (CC_is_in_trans(self))
+		/*
+		 * In autocommit mode, closing the last cursor sends the COMMIT
+		 * along with the close, and any close may find that the
+		 * connection is lost. Either ends the transaction, so finding
+		 * none left to commit below does not mean that it was committed.
+		 */
+		if (!CC_is_in_error_trans(self) && !CC_close_eof_cursors(self))
+			ret = FALSE;	/* QR_close() has set the error */
+		else if (CONN_DOWN == self->status)
+		{
+			CC_set_error_if_not_set(self, CONNECTION_COMMUNICATION_ERROR,
+									"Could not commit, the connection was lost",
+									__FUNCTION__);
+			ret = FALSE;
+		}
+		else if (CC_is_in_trans(self))
 		{
 			QResultClass *res = CC_send_query(self, cmtcmd, NULL, 0, NULL);
 			MYLOG(0, "  sending COMMIT!\n");
@@ -1710,14 +1723,20 @@ CC_get_error(ConnectionClass *self, int *number, char **message)
 }
 
 
-static int CC_close_eof_cursors(ConnectionClass *self)
+/*
+ *	In autocommit mode, closing the last cursor commits the transaction,
+ *	see QR_close(). Returns FALSE if a close failed and left no
+ *	transaction.
+ */
+static BOOL CC_close_eof_cursors(ConnectionClass *self)
 {
-	int	i, ccount = 0;
+	int	i;
+	BOOL	ret = TRUE;
 	StatementClass	*stmt;
 	QResultClass	*res;
 
 	if (!self->ncursors)
-		return ccount;
+		return ret;
 	CONNLOCK_ACQUIRE(self);
 	for (i = 0; i < self->num_stmts; i++)
 	{
@@ -1732,14 +1751,18 @@ static int CC_close_eof_cursors(ConnectionClass *self)
 				if (QR_get_num_cached_tuples(res) >= QR_get_num_total_tuples(res) ||
 					SQL_CURSOR_FORWARD_ONLY == stmt->options.cursor_type)
 				{
-					QR_close(res);
-					ccount++;
+					/*
+					 * A failed close that left the transaction open did
+					 * not try to commit; CC_commit() sends the COMMIT.
+					 */
+					if (!QR_close(res) && !CC_is_in_trans(self))
+						ret = FALSE;
 				}
 			}
 		}
 	}
 	CONNLOCK_RELEASE(self);
-	return ccount;
+	return ret;
 }
 
 /*
