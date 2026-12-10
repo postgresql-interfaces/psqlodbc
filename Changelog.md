@@ -12,6 +12,7 @@ Fixes:
 - In autocommit mode, SQLCancel after the first SQLPutData of a large-object parameter left open the transaction that the driver had begun for the large object, so the work of later statements was lost at disconnect. When the work was committed, the unfinished large object stayed behind. The driver now removes the unfinished large object when an upload is given up, by SQLCancel or because SQLPutData or SQLParamData fails, and in autocommit mode it commits its transaction. This also applies in manual-commit mode, where the large object is removed and the transaction stays open.
 - SQLSetPos and SQLBulkOperations save every row of a rowset in which more than one row sends data at execution. Before, the SQLPutData for the second row failed with `HY010`, autocommit stayed off inside the driver, and the next such save crashed the application.
 - SQLBulkOperations with `SQL_UPDATE_BY_BOOKMARK` or `SQL_DELETE_BY_BOOKMARK` and without a bound bookmark column left autocommit off inside the driver while `SQL_ATTR_AUTOCOMMIT` still read on. Later statements were then rolled back at disconnect. The call fails with `HY092` as before, and leaves autocommit as it is.
+- With `UseServerSidePrepare=0`, the rows that SQLSetPos and SQLBulkOperations updated or added were committed one by one. `SQLEndTran(SQL_ROLLBACK)` did not undo them, and a multi-row operation that failed kept the rows it had written before the failure.
 
 ## 18.00.0009
 

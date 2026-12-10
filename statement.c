@@ -2329,9 +2329,15 @@ SC_execute(StatementClass *self)
 		    curres->dataFilled)
 			useCursor = (NULL != QR_get_cursor(curres));
 	}
-	/* issue BEGIN ? */
+	/*
+	 * issue BEGIN ?
+	 *
+	 * Not for the driver's own statements, except the UPDATE and INSERT
+	 * that SC_pos_update() and SC_pos_add() run as the delegate of the
+	 * application's statement: they belong to its transaction.
+	 */
 	issue_begin = TRUE;
-	if (!self->external)
+	if (!SC_get_ancestor(self)->external)
 		issue_begin = FALSE;
 	else if (is_in_trans)
 	{

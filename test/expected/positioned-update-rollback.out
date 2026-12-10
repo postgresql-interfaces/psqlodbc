@@ -1,0 +1,30 @@
+Testing with UseServerSidePrepare=1
+connected
+Case 1: manual commit, the application rolls back
+  balances before: 100 100
+  transfer of 500 refused
+  balances after: 100 100
+Case 2: autocommit
+  balances before: 100 100
+  transfer of 500 refused
+  balances after: 100 100
+Case 3: manual commit, the application rolls back an added row
+  balances before: 100 100
+  account 3 added, rolling back
+  balances after: 100 100
+disconnecting
+Testing with UseServerSidePrepare=0
+connected
+Case 1: manual commit, the application rolls back
+  balances before: 100 100
+  transfer of 500 refused
+  balances after: 100 100
+Case 2: autocommit
+  balances before: 100 100
+  transfer of 500 refused
+  balances after: 100 100
+Case 3: manual commit, the application rolls back an added row
+  balances before: 100 100
+  account 3 added, rolling back
+  balances after: 100 100
+disconnecting
