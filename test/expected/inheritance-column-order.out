@@ -1,0 +1,74 @@
+connected
+
+Opening a keyset-driven cursor for SELECT * FROM colorder_parent ORDER BY id
+row 1: id=1 name=alice role=admin
+row 2: id=2 name=bob role=member
+row 3: id=3 name=carol role=guest
+Updating the names of rows 2 and 3 through the cursor
+row 1: id=1 name=alice role=admin
+row 2: id=2 name=bob updated role=member
+row 3: id=3 name=carol updated role=guest
+Another statement changes the roles
+row 1: id=1 name=alice role=admin changed
+row 2: id=2 name=bob updated role=member changed
+row 3: id=3 name=carol updated role=guest changed
+Querying the tables again
+Result set:
+colorder_parent	1	alice	admin changed
+colorder_reordered	2	bob updated	member changed
+colorder_wider	3	carol updated	guest changed
+
+Opening a keyset-driven cursor for SELECT p.* FROM colorder_parent p ORDER BY id
+row 1: id=1 name=alice role=admin
+row 2: id=2 name=bob role=member
+row 3: id=3 name=carol role=guest
+Updating the names of rows 2 and 3 through the cursor
+row 1: id=1 name=alice role=admin
+row 2: id=2 name=bob updated role=member
+row 3: id=3 name=carol updated role=guest
+Another statement changes the roles
+row 1: id=1 name=alice role=admin changed
+row 2: id=2 name=bob updated role=member changed
+row 3: id=3 name=carol updated role=guest changed
+Querying the tables again
+Result set:
+colorder_parent	1	alice	admin changed
+colorder_reordered	2	bob updated	member changed
+colorder_wider	3	carol updated	guest changed
+
+Opening a keyset-driven cursor for SELECT * FROM colorder_part ORDER BY id
+row 1: id=1 name=alice role=admin
+row 2: id=2 name=bob role=member
+row 3: id=3 name=carol role=guest
+Updating the names of rows 2 and 3 through the cursor
+row 1: id=1 name=alice role=admin
+row 2: id=2 name=bob updated role=member
+row 3: id=3 name=carol updated role=guest
+Another statement changes the roles
+row 1: id=1 name=alice role=admin changed
+row 2: id=2 name=bob updated role=member changed
+row 3: id=3 name=carol updated role=guest changed
+Querying the tables again
+Result set:
+colorder_part_1	1	alice	admin changed
+colorder_part_2	2	bob updated	member changed
+colorder_part_2	3	carol updated	guest changed
+
+Opening a keyset-driven cursor for SELECT * FROM colorder_parent -- comment
+row 1: id=1 name=alice role=admin
+row 2: id=2 name=bob role=member
+row 3: id=3 name=carol role=guest
+Updating the names of rows 2 and 3 through the cursor
+row 1: id=1 name=alice role=admin
+row 2: id=2 name=bob updated role=member
+row 3: id=3 name=carol updated role=guest
+Another statement changes the roles
+row 1: id=1 name=alice role=admin changed
+row 2: id=2 name=bob updated role=member changed
+row 3: id=3 name=carol updated role=guest changed
+Querying the tables again
+Result set:
+colorder_parent	1	alice	admin changed
+colorder_same	2	bob updated	member changed
+colorder_same	3	carol updated	guest changed
+disconnecting

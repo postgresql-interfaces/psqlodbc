@@ -2132,6 +2132,8 @@ PGAPI_Tables(HSTMT hstmt,
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Couldn't allocate statement for PGAPI_Tables result.", func);
 		return SQL_ERROR;
 	}
+	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+	tbl_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
 	szSchemaName = szTableOwner;
 	cbSchemaName = cbTableOwner;
 
@@ -2817,6 +2819,8 @@ retry_public_schema:
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Couldn't allocate statement for PGAPI_Columns result.", func);
 		goto cleanup;
 	}
+	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+	col_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
 
 	MYLOG(0, "col_stmt operator(pg_catalog.=) %p\n", col_stmt);
 
@@ -3453,6 +3457,8 @@ retry_public_schema:
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Couldn't allocate statement for SQLSpecialColumns result.", func);
 		goto cleanup;
 	}
+	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+	col_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
 
 	MYLOG(0, "col_stmt = %p\n", col_stmt);
 
@@ -3811,6 +3817,8 @@ PGAPI_Statistics(HSTMT hstmt,
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "PGAPI_AllocStmt failed in PGAPI_Statistics for columns.", func);
 		goto cleanup;
 	}
+	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+	col_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
 
 	/*
 	 * table_name parameter cannot contain a string search pattern.
@@ -3890,6 +3898,8 @@ PGAPI_Statistics(HSTMT hstmt,
 		goto cleanup;
 
 	}
+	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+	indx_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
 
 	/* TableName cannot contain a string search pattern */
 	escTableName = simpleCatalogEscape((SQLCHAR *) table_name, SQL_NTS, conn);
@@ -4433,6 +4443,8 @@ PGAPI_PrimaryKeys(HSTMT hstmt,
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Couldn't allocate statement for Primary Key result.", func);
 		goto cleanup;
 	}
+	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+	tbl_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
 
 #ifdef	UNICODE_SUPPORT
 	if (CC_is_in_unicode_driver(conn))
@@ -4948,6 +4960,8 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Couldn't allocate statement for PGAPI_ForeignKeys result.", func);
 		return SQL_ERROR;
 	}
+	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+	tbl_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
 
 #define	return	DONT_CALL_RETURN_FROM_HERE???
 
@@ -5131,6 +5145,9 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 			SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Couldn't allocate statement for PGAPI_ForeignKeys (pkeys) result.", func);
 			goto cleanup;
 		}
+		/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+		((StatementClass *) hpkey_stmt)->options.stmt_timeout =
+			stmt->options.stmt_timeout;
 
 		keyresult = PGAPI_BindCol(hpkey_stmt, 4, internal_asis_type,
 								  pkey, sizeof(pkey), NULL);
@@ -5465,6 +5482,9 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 			SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Couldn't allocate statement for PGAPI_ForeignKeys (pkeys) result.", func);
 			goto cleanup;
 		}
+		/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+		((StatementClass *) hpkey_stmt)->options.stmt_timeout =
+			stmt->options.stmt_timeout;
 		keyresult = PGAPI_BindCol(hpkey_stmt, 6, internal_asis_type,
 				pkname, sizeof(pkname), NULL);
 		if (keyresult != SQL_SUCCESS)
@@ -5670,6 +5690,28 @@ PGAPI_ForeignKeys(HSTMT hstmt,
 				szFkTableName, cbFkTableName);
 }
 
+
+/*
+ * Set a field of a catalog result built here to a name that the server
+ * sent, cut to MAX_INFO_STRING - 1 bytes, as the catalog functions that
+ * read names into MAX_INFO_STRING buffers cut them. PGAPI_ProcedureColumns()
+ * and PGAPI_TablePrivileges() repeat each name in many rows, and the server
+ * chooses both the names and the number of rows, so an uncut name takes
+ * memory in proportion to both. A NULL name sets a NULL field.
+ */
+static void
+set_tuplefield_name(TupleField *tuple_field, const char *name)
+{
+	char	buf[MAX_INFO_STRING];
+
+	if (!name)
+	{
+		set_tuplefield_null(tuple_field);
+		return;
+	}
+	strncpy_null(buf, name, sizeof(buf));
+	set_tuplefield_string(tuple_field, buf);
+}
 
 #define	PRORET_COUNT
 #define	DISPLAY_ARGNAME
@@ -5904,8 +5946,9 @@ MYLOG(0, "atttypid=%s\n", atttypid ? atttypid : "(null)");
 					goto cleanup;
 				}
 				set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_CAT], CurrCat(conn));
-				set_nullfield_string(&tuple[PROCOLS_PROCEDURE_SCHEM], schema_name);
-				set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_NAME], procname);
+				set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_SCHEM],
+									schema_name);
+				set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_NAME], procname);
 				set_tuplefield_string(&tuple[PROCOLS_COLUMN_NAME], NULL_STRING);
 				set_tuplefield_int2(&tuple[PROCOLS_COLUMN_TYPE], SQL_RETURN_VALUE);
 				set_tuplefield_int2(&tuple[PROCOLS_DATA_TYPE], PGTYPE_TO_CONCISE_TYPE(conn, pgtype));
@@ -6013,8 +6056,9 @@ MYLOG(0, "atttypid=%s\n", atttypid ? atttypid : "(null)");
 					goto cleanup;
 				}
 				set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_CAT], CurrCat(conn));
-				set_nullfield_string(&tuple[PROCOLS_PROCEDURE_SCHEM], schema_name);
-				set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_NAME], procname);
+				set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_SCHEM],
+									schema_name);
+				set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_NAME], procname);
 				if (proargnames)
 				{
 					*delim = '\0';
@@ -6084,8 +6128,9 @@ MYLOG(0, "atttypid=%s\n", atttypid ? atttypid : "(null)");
 				goto cleanup;
 			}
 			set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_CAT], CurrCat(conn));
-			set_nullfield_string(&tuple[PROCOLS_PROCEDURE_SCHEM], schema_name);
-			set_tuplefield_string(&tuple[PROCOLS_PROCEDURE_NAME], procname);
+			set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_SCHEM],
+								schema_name);
+			set_tuplefield_name(&tuple[PROCOLS_PROCEDURE_NAME], procname);
 			set_tuplefield_string(&tuple[PROCOLS_COLUMN_NAME], attname);
 			set_tuplefield_int2(&tuple[PROCOLS_COLUMN_TYPE], bRetset ? SQL_RESULT_COL : SQL_PARAM_OUTPUT);
 			set_tuplefield_int2(&tuple[PROCOLS_DATA_TYPE], PGTYPE_TO_CONCISE_TYPE(conn, typid));
@@ -6553,14 +6598,15 @@ MYLOG(0, "guid=%s\n", uid);
 				}
 				tuple = QR_AddNew(res);
 				set_tuplefield_string(&tuple[TABPRIV_TABLE_CAT], CurrCat(conn));
-				set_tuplefield_string(&tuple[TABPRIV_TABLE_SCHEM], GET_SCHEMA_NAME(schnm));
-				set_tuplefield_string(&tuple[TABPRIV_TABLE_NAME], reln);
+				set_tuplefield_name(&tuple[TABPRIV_TABLE_SCHEM],
+									GET_SCHEMA_NAME(schnm));
+				set_tuplefield_name(&tuple[TABPRIV_TABLE_NAME], reln);
 				if (su || sys)
 					set_tuplefield_string(&tuple[TABPRIV_GRANTOR], "_SYSTEM");
 				else
-					set_tuplefield_string(&tuple[TABPRIV_GRANTOR], owner);
+					set_tuplefield_name(&tuple[TABPRIV_GRANTOR], owner);
 				MYLOG(0, "user=%s\n", user);
-				set_tuplefield_string(&tuple[TABPRIV_GRANTEE], user);
+				set_tuplefield_name(&tuple[TABPRIV_GRANTEE], user);
 				switch (useracl[j][k])
 				{
 					case 'a':

@@ -38,8 +38,10 @@
  * SQLGetDiagRec and SQLGetDiagField read the errors a statement or a
  * connection holds, which a call running on another thread may clear,
  * free or replace.  Take the handle's lock around them, as the other
- * entry points do, but without clearing its errors.  Environment and
- * descriptor handles are not locked here.
+ * entry points do, but without clearing its errors.  The errors of an
+ * implicit descriptor are set under its statement's lock, so take that
+ * one for it.  Environment handles and explicit descriptors are not
+ * locked here.
  */
 void
 DiagLockHandle(SQLSMALLINT HandleType, SQLHANDLE Handle)
@@ -53,6 +55,9 @@ DiagLockHandle(SQLSMALLINT HandleType, SQLHANDLE Handle)
 			break;
 		case SQL_HANDLE_STMT:
 			ENTER_STMT_CS((StatementClass *) Handle);
+			break;
+		case SQL_HANDLE_DESC:
+			DescLockHandle(Handle, NULL);
 			break;
 	}
 }
@@ -69,6 +74,9 @@ DiagUnlockHandle(SQLSMALLINT HandleType, SQLHANDLE Handle)
 			break;
 		case SQL_HANDLE_STMT:
 			LEAVE_STMT_CS((StatementClass *) Handle);
+			break;
+		case SQL_HANDLE_DESC:
+			DescUnlockHandle(Handle, NULL);
 			break;
 	}
 }
@@ -1661,10 +1669,18 @@ IRDGetField(DescriptorClass *desc, SQLSMALLINT RecNumber,
 				"associated statement is not prepared");
 			return SQL_ERROR;
 		}
+		/*
+		 * PGAPI_ColAttributes() can describe the statement on the server,
+		 * which locks the connection for the statement. The call on the
+		 * statement must end here, as in SQLColAttribute(), to release the
+		 * lock and to roll a failed describe back.
+		 */
+		StartRollbackState(stmt);
 		ret = PGAPI_ColAttributes(stmt, RecNumber,
 			FieldIdentifier, Value,
 			BufferLength > SHRT_MAX ? SHRT_MAX : (SQLSMALLINT) BufferLength,
 				&pcbL, &ival);
+		ret = DiscardStatementSvp(stmt, ret, FALSE);
 		len = pcbL;
 	}
 	switch (rettype)
@@ -2835,13 +2851,13 @@ RETCODE	bulk_ope_callback(RETCODE retcode, void *para)
 		switch (s->operation)
 		{
 			case SQL_ADD:
-				ret = SC_pos_add(s->stmt, (UWORD) s->idx);
+				ret = SC_pos_add(s->stmt, s->idx);
 				break;
 			case SQL_UPDATE_BY_BOOKMARK:
-				ret = SC_pos_update(s->stmt, (UWORD) s->idx, global_idx, &(pg_bm.keys));
+				ret = SC_pos_update(s->stmt, s->idx, global_idx, &(pg_bm.keys));
 				break;
 			case SQL_DELETE_BY_BOOKMARK:
-				ret = SC_pos_delete(s->stmt, (UWORD) s->idx, global_idx, &(pg_bm.keys));
+				ret = SC_pos_delete(s->stmt, s->idx, global_idx, &(pg_bm.keys));
 				break;
 		}
 		if (SQL_NEED_DATA == ret)
@@ -2898,6 +2914,35 @@ PGAPI_BulkOperations(HSTMT hstmt, SQLSMALLINT operationX)
 		SC_set_error(s.stmt, STMT_INVALID_CURSOR_STATE_ERROR, "The cursor was closed by the end of the transaction.", func);
 		return SQL_ERROR;
 	}
+	/*
+	 * As in PGAPI_SetPos(), the concurrency tells whether the cursor is
+	 * updatable. The functions called below can't tell: they parse the
+	 * statement again when necessary, and a fetch by bookmark needs the
+	 * keyset of an updatable cursor. The check comes before autocommit is
+	 * switched off, so a refusal leaves the connection's mode as it is.
+	 */
+	if (SQL_CONCUR_READ_ONLY == s.stmt->options.scroll_concurrency)
+	{
+		if (SQL_FETCH_BY_BOOKMARK == s.operation)
+			SC_set_error(s.stmt, STMT_NOT_IMPLEMENTED_ERROR,
+						 "SQL_FETCH_BY_BOOKMARK needs an updatable cursor",
+						 func);
+		else
+			SC_set_error(s.stmt, STMT_INVALID_OPTION_IDENTIFIER,
+						 "the statement is read-only", func);
+		return SQL_ERROR;
+	}
+
+	/* a refused call must leave the autocommit mode as it is */
+	if (SQL_ADD != s.operation)
+	{
+		if (!(bookmark = s.opts->bookmark) || !(bookmark->buffer))
+		{
+			SC_set_error(s.stmt, DESC_INVALID_OPTION_IDENTIFIER,
+						 "bookmark isn't specified", func);
+			return SQL_ERROR;
+		}
+	}
 
 	s.auto_commit_needed = FALSE;
 	if (SQL_FETCH_BY_BOOKMARK != s.operation)
@@ -2917,14 +2962,6 @@ PGAPI_BulkOperations(HSTMT hstmt, SQLSMALLINT operationX)
 				SC_set_error(s.stmt, STMT_EXEC_ERROR, "Could not commit before the bulk operation", func);
 				return SQL_ERROR;
 			}
-		}
-	}
-	if (SQL_ADD != s.operation)
-	{
-		if (!(bookmark = s.opts->bookmark) || !(bookmark->buffer))
-		{
-			SC_set_error(s.stmt, DESC_INVALID_OPTION_IDENTIFIER, "bookmark isn't specified", func);
-			return SQL_ERROR;
 		}
 	}
 

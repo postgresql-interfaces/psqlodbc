@@ -1,0 +1,13 @@
+connected
+Case 1: a row is added and updated, then another statement fails
+  INSERT of a duplicate key failed
+  table after the failed INSERT: 1=original, 2=original, 3=original, 4=original, 5=original, 6=corrected
+  cursor after the failed INSERT: 1=original, 2=original, 3=original, 4=original, 5=original, 6=corrected
+  table after adding row 7 and deleting row 6 by its bookmark: 1=original, 2=original, 3=original, 4=original, 5=original, 7=second
+Case 2: a row is added and updated after a savepoint that is rolled back to
+  table after the rollback: 1=original, 2=original, 3=original, 4=original, 5=original
+  cursor after the rollback: 1=original, 2=original, 3=original, 4=original, 5=original
+Case 3: only the second update of an added row is rolled back
+  table after the rollback: 1=original, 2=original, 3=original, 4=original, 5=original, 6=corrected
+  cursor after the rollback: 1=original, 2=original, 3=original, 4=original, 5=original, 6=corrected
+disconnecting

@@ -1,0 +1,24 @@
+connected
+page 1
+sending "new note 1"
+sending "new note 2"
+saved the page
+uncommitted changes left open: no
+page 2
+sending "new note 3"
+sending "new note 4"
+saved the page
+uncommitted changes left open: no
+new page
+sending "added note 5"
+sending "added note 6"
+saved the page
+uncommitted changes left open: no
+Result set:
+1	new note 1
+2	new note 2
+3	new note 3
+4	new note 4
+5	added note 5
+6	added note 6
+disconnecting

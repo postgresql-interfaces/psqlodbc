@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 
 #include "statement.h"
 #include "connection.h"
@@ -818,6 +819,7 @@ ColAttSet(StatementClass *stmt, TABLE_INFO *rti)
 	Int2		attid;
 	int		i, num_fields;
 	BOOL		fi_reuse, updatable, call_xxxxx;
+	BOOL		refreshed = FALSE;
 
 MYLOG(0, "entering\n");
 
@@ -880,8 +882,16 @@ MYPRINTF(0, "->%d\n", updatable);
 			}
 			else
 			{
-				if (attid > 0)
+				/*
+				 * The cached info may be stale, so read it again.
+				 * Do that only once: it reads the info of all the
+				 * columns of the table, so a column which doesn't
+				 * match the refreshed info wouldn't match after
+				 * another refresh either.
+				 */
+				if (attid > 0 && !refreshed)
 				{
+					refreshed = TRUE;
 					/*
 					 * getColumnsInfo() may replace rti->col_info
 					 * (and free the old object), so search the
@@ -1120,6 +1130,9 @@ getColumnsInfo(ConnectionClass *conn, TABLE_INFO *wti, OID greloid, StatementCla
 	}
 
 	col_stmt = (StatementClass *) hcol_stmt;
+	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+	if (stmt)
+		col_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
 
 	if (greloid)
 		result = PGAPI_Columns(hcol_stmt, NULL, 0,
@@ -1463,6 +1476,9 @@ MYLOG(DETAIL_LOG_LEVEL, "entering fields=" FORMAT_SIZE_T " ntab=%d\n", nfields, 
 		ret = PGAPI_AllocStmt(conn, &pstmt, 0);
 		if (!SQL_SUCCEEDED(ret))
 			return ret;
+		/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
+		((StatementClass *) pstmt)->options.stmt_timeout =
+			stmt->options.stmt_timeout;
 		oneti = ti[i];
 		ret = PGAPI_PrimaryKeys(pstmt, NULL, 0, NULL, 0, NULL, 0, oneti->table_oid);
 		if (!SQL_SUCCEEDED(ret))
@@ -1691,7 +1707,15 @@ parse_the_statement(StatementClass *stmt, BOOL check_hasoids, BOOL sqlsvr_check)
 		}
 		else
 			delimdsp[0] = '\0';
-		MYLOG(0, "unquoted=%d, quote=%d, dquote=%d, numeric=%d, delim='%s', token='%s', ptr='%s'\n", unquoted, quote, dquote, numeric, delimdsp, token, ptr);
+		/*
+		 * Log the offset of the rest of the statement, not its text:
+		 * the text, once per token, makes the log grow with the square
+		 * of the statement length.
+		 */
+		MYLOG(0, "unquoted=%d, quote=%d, dquote=%d, numeric=%d, "
+			  "delim='%s', token='%s', offset=" FORMAT_SSIZE_T "\n",
+			  unquoted, quote, dquote, numeric, delimdsp, token,
+			  (ssize_t) (ptr - stmt->statement));
 
 		old_blevel = blevel;
 		if (unquoted && blevel == 0)
@@ -2493,14 +2517,30 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 
 			else
 			{	/* The star represents all tables */
-				/* Calculate the total number of columns after expansion */
-				for (k = 0; k < stmt->ntab; k++)
+				/*
+				 * Calculate the total number of columns after expansion.
+				 * It needn't be exact once it is over SHRT_MAX, and
+				 * stopping there keeps the int from overflowing.
+				 */
+				for (k = 0; k < stmt->ntab && total_cols <= SHRT_MAX; k++)
 					total_cols += (int) QR_get_num_cached_tuples(ti[k]->col_info->result);
 			}
 			increased_cols = total_cols - 1;
 
 			/* Allocate some more field pointers if necessary */
 			new_size = irdflds->nfields + increased_cols;
+
+			/*
+			 * SQLNumResultCols() reports the number of result columns
+			 * in a SQLSMALLINT. A parse that gives more fields fails
+			 * before they are allocated, and the statement is left to
+			 * the server.
+			 */
+			if (new_size > SHRT_MAX)
+			{
+				SC_set_parse_status(stmt, STMT_PARSE_FATAL);
+				goto cleanup;
+			}
 
 			MYLOG(0, "k=%d, increased_cols=%d, allocated_size=%d, new_size=%d\n", k, increased_cols, allocated_size, new_size);
 
@@ -2520,13 +2560,13 @@ MYLOG(0, "blevel=%d btoken=%s in_dot=%d in_field=%d tbname=%s\n", blevel, btoken
 
 			/*
 			 * copy any other fields (if there are any) up past the
-			 * expansion
+			 * expansion, logged in one line: a line for each field
+			 * moved, for each star, makes the log grow with the square
+			 * of the number of stars.
 			 */
+			MYLOG(0, "moving fields after %d by %d\n", i, increased_cols);
 			for (j = irdflds->nfields - 1; j > i; j--)
-			{
-				MYLOG(0, "copying field %d to %d\n", j, increased_cols + j);
 				fi[increased_cols + j] = fi[j];
-			}
 			MYLOG(0, "done copying fields\n");
 
 			/* Set the new number of fields */

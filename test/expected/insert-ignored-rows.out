@@ -1,0 +1,7 @@
+connected
+"insert": SQLExecDirect succeeded
+" INSERT": SQLExecDirect succeeded
+"insert ": SQLExecDirect succeeded
+"insert into": SQLExecDirect succeeded
+"insert into ": SQLExecDirect succeeded
+disconnecting

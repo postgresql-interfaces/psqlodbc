@@ -1,0 +1,87 @@
+UseDeclareFetch=0
+connected
+
+cursor_type=3, rowset of 1
+fetched: [1, row 1, status 0]
+fetched: [2, row 2, status 0]
+refreshed row 1: [2, row 2, status 0]
+the current row is 2
+fetched: [3, row 3, status 0]
+
+cursor_type=3, rowset of 3
+fetched: [1, row 1, status 0] [2, updated 2, status 0] [3, row 3, status 0]
+fetched: [4, row 4, status 0] [5, row 5, status 0] [6, row 6, status 0]
+refreshed row 2: [-1, clobbered, status 999] [5, row 5, status 0] [-1, clobbered, status 999]
+the current row is 5
+refreshed row 0: [4, row 4, status 0] [5, row 5, status 0] [6, row 6, status 0]
+the current row is 5
+fetched: [7, row 7, status 0] [8, row 8, status 0] [9, row 9, status 0]
+Result set:
+1	row 1
+2	updated 2
+3	row 3
+
+cursor_type=1, rowset of 1
+fetched: [1, row 1, status 0]
+fetched: [2, row 2, status 0]
+refreshed row 1: [2, row 2, status 0]
+the current row is 2
+fetched: [3, row 3, status 0]
+
+cursor_type=1, rowset of 3
+fetched: [1, row 1, status 0] [2, updated 2, status 0] [3, row 3, status 0]
+fetched: [4, row 4, status 0] [5, row 5, status 0] [6, row 6, status 0]
+refreshed row 2: [-1, clobbered, status 999] [5, row 5, status 0] [-1, clobbered, status 999]
+the current row is 5
+refreshed row 0: [4, row 4, status 0] [5, changed 5, status 0] [6, row 6, status 0]
+the current row is 5
+fetched: [7, row 7, status 0] [8, row 8, status 0] [9, row 9, status 0]
+Result set:
+1	row 1
+2	updated 2
+3	row 3
+disconnecting
+
+UseDeclareFetch=1;Fetch=4
+connected
+
+cursor_type=3, rowset of 1
+fetched: [1, row 1, status 0]
+fetched: [2, row 2, status 0]
+refreshed row 1: [2, row 2, status 0]
+the current row is 2
+fetched: [3, row 3, status 0]
+
+cursor_type=3, rowset of 3
+fetched: [1, row 1, status 0] [2, updated 2, status 0] [3, row 3, status 0]
+fetched: [4, row 4, status 0] [5, row 5, status 0] [6, row 6, status 0]
+refreshed row 2: [-1, clobbered, status 999] [5, row 5, status 0] [-1, clobbered, status 999]
+the current row is 5
+refreshed row 0: [4, row 4, status 0] [5, row 5, status 0] [6, row 6, status 0]
+the current row is 5
+fetched: [7, row 7, status 0] [8, row 8, status 0] [9, row 9, status 0]
+Result set:
+1	row 1
+2	updated 2
+3	row 3
+
+cursor_type=3, rowset of 1
+fetched: [1, row 1, status 0]
+fetched: [2, row 2, status 0]
+refreshed row 1: [2, row 2, status 0]
+the current row is 2
+fetched: [3, row 3, status 0]
+
+cursor_type=3, rowset of 3
+fetched: [1, row 1, status 0] [2, updated 2, status 0] [3, row 3, status 0]
+fetched: [4, row 4, status 0] [5, row 5, status 0] [6, row 6, status 0]
+refreshed row 2: [-1, clobbered, status 999] [5, row 5, status 0] [-1, clobbered, status 999]
+the current row is 5
+refreshed row 0: [4, row 4, status 0] [5, row 5, status 0] [6, row 6, status 0]
+the current row is 5
+fetched: [7, row 7, status 0] [8, row 8, status 0] [9, row 9, status 0]
+Result set:
+1	row 1
+2	updated 2
+3	row 3
+disconnecting

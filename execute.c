@@ -945,6 +945,9 @@ MYLOG(DETAIL_LOG_LEVEL, " %p->accessed=%d opt=%u in_progress=%u prev=%u\n", conn
 		case STMT_TYPE_TRANSACTION:
 			return ret;
 	}
+	/* A transaction this statement opens holds only its work. */
+	if (!CC_is_in_trans(conn))
+		CC_set_stmt_began_trans(conn);
 	/*
 	 * Every statement that reaches here needs a SAVEPOINT of its own,
 	 * including one whose predecessor only read: skipping it on the
@@ -1012,6 +1015,7 @@ DiscardStatementSvp(StatementClass *stmt, RETCODE ret, BOOL errorOnly)
 {
 	CSTR	func = "DiscardStatementSvp";
 	ConnectionClass	*conn = SC_get_conn(stmt);
+	StatementClass	*estmt;
 	BOOL	start_stmt = FALSE;
 
 MYLOG(DETAIL_LOG_LEVEL, "entering %p->accessed=%d is_in=%d is_rb=%d is_tc=%d\n", conn, CC_accessed_db(conn),
@@ -1021,6 +1025,30 @@ CC_is_in_trans(conn), SC_is_rb_stmt(stmt), SC_is_tc_stmt(stmt));
 	switch (ret)
 	{
 		case SQL_NEED_DATA:
+			/*
+			 * The rollback point and the lock of this call end with it,
+			 * although the execution goes on when the data arrives. The
+			 * rollback state is the connection's, so a statement that
+			 * runs on another handle in the meantime would take the
+			 * rollback point for its own and, when it fails, roll back
+			 * the rows this execution has reported as done. The state
+			 * of a call in progress on another thread is left alone.
+			 * SQLSetPos and SQLBulkOperations take the lock on their
+			 * delegate statement.
+			 */
+			if (TRY_ENTER_CONN_CS(conn))
+			{
+				CC_start_stmt(conn);
+				LEAVE_CONN_CS(conn);
+			}
+			for (estmt = stmt; estmt; estmt = estmt->execute_delegate)
+			{
+				if (estmt->lock_CC_for_rb)
+				{
+					estmt->lock_CC_for_rb = FALSE;
+					LEAVE_CONN_CS(conn);
+				}
+			}
 			break;
 		case SQL_ERROR:
 			start_stmt = TRUE;
@@ -1119,7 +1147,7 @@ SC_setInsertedTable(StatementClass *stmt, RETCODE retval)
 	if (strnicmp(cmd, "insert", len))
 		return;
 	cmd += len;
-	while (isspace((UCHAR) *(++cmd)));
+	while (isspace((UCHAR) *cmd)) cmd++;
 	if (!*cmd)
 		return;
 	len = 4;
@@ -1568,6 +1596,39 @@ PGAPI_Transact(HENV henv,
 
 
 /*
+ *	Give up the large object that PGAPI_PutData() is writing for the
+ *	current data-at-execution parameter of estmt. In autocommit mode the
+ *	transaction that PGAPI_PutData() began for it must end here, under
+ *	the condition PGAPI_ParamData() commits it with. It is committed, not
+ *	rolled back, because it may hold the work of other statements, so the
+ *	unfinished object is unlinked first. Outside SQLPutData, lobj_fd is
+ *	the descriptor of a large object that estmt reads (see convert_lo()),
+ *	and must be left alone.
+ */
+static void
+abandon_putdata_lo(StatementClass *estmt)
+{
+	ConnectionClass *conn = SC_get_conn(estmt);
+	PutDataInfo *pdata = SC_get_PDTI(estmt);
+	int		param = estmt->current_exec_param;
+
+	if (estmt->lobj_fd < 0 || param < 0 || !estmt->put_data)
+		return;
+	MYLOG(0, "estmt=%p lobj_fd=%d\n", estmt, estmt->lobj_fd);
+	estmt->lobj_fd = -1;
+	if (param < pdata->allocated && 0 != pdata->pdata[param].lobj_oid)
+	{
+		odbc_lo_unlink(conn, pdata->pdata[param].lobj_oid);
+		pdata->pdata[param].lobj_oid = 0;
+	}
+
+	/* commit transaction if needed */
+	if (!CC_cursor_count(conn) && CC_does_autocommit(conn))
+		CC_commit(conn);
+}
+
+
+/*
  *	Abandon the data-at-execution operation in progress on stmt.
  *	The callbacks which SQLSetPos/SQLBulkOperations queued on stmt are
  *	run with SQL_ERROR, as PGAPI_ParamData does when the execution fails:
@@ -1580,6 +1641,8 @@ cancel_data_at_exec(StatementClass *stmt)
 {
 	StatementClass *estmt = stmt->execute_delegate ? stmt->execute_delegate : stmt;
 
+	/* before the callbacks, which may drop estmt and switch autocommit on */
+	abandon_putdata_lo(estmt);
 	estmt->data_at_exec = -1;
 	estmt->current_exec_param = -1;
 	estmt->put_data = FALSE;
@@ -1796,10 +1859,19 @@ MYLOG(DETAIL_LOG_LEVEL, "ipdopts=%p\n", ipdopts);
 		{
 			/**SC_reset_delegate(retval, stmt);**/
 			retval = dequeueNeedDataCallback(retval, stmt);
-			goto cleanup;
+			if (SQL_NEED_DATA != retval)
+				goto cleanup;
+			/*
+			 * A callback of SQLSetPos or SQLBulkOperations has started
+			 * the next row on a new delegate statement, and that row has
+			 * data-at-execution columns too. Its parameters, not those of
+			 * the dropped estmt, give the token below.
+			 */
+			estmt = stmt->execute_delegate ? stmt->execute_delegate : stmt;
+			apdopts = SC_get_APDF(estmt);
+			ipdopts = SC_get_IPDF(estmt);
 		}
-
-		if (retval = PGAPI_Execute(estmt, flag), SQL_NEED_DATA != retval)
+		else if (retval = PGAPI_Execute(estmt, flag), SQL_NEED_DATA != retval)
 		{
 			goto cleanup;
 		}
@@ -2038,6 +2110,17 @@ PGAPI_PutData(HSTMT hstmt,
 		/* if (current_iparam->SQLType == SQL_LONGVARBINARY) */
 		if (handling_lo)
 		{
+			/*
+			 * The call that returned SQL_NEED_DATA has ended its rollback
+			 * point. The large object functions below need one of this
+			 * call, or an error in them aborts the whole transaction.
+			 */
+			if (CC_is_in_trans(conn) &&
+				SQL_ERROR == SetStatementSvp(stmt, 0))
+			{
+				retval = SQL_ERROR;
+				goto cleanup;
+			}
 			/* begin transaction if needed */
 			if (!CC_is_in_trans(conn))
 			{

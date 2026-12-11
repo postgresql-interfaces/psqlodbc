@@ -1,0 +1,18 @@
+connected
+another statement failed before the data of row 2 arrived
+another statement failed before the data of row 3 arrived
+row 1: SQL_PARAM_SUCCESS
+row 2: SQL_PARAM_SUCCESS
+row 3: SQL_PARAM_SUCCESS
+Result set:
+1	note 1
+2	note 2
+3	note 3
+the large object was refused
+Result set:
+4	note 4
+upload started on one thread
+upload finished on another thread
+Result set:
+616263
+disconnecting

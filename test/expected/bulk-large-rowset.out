@@ -1,0 +1,15 @@
+connected
+SQL_ADD returned SQL_SUCCESS
+status at position 0: SQL_ROW_ADDED, at position 65536: SQL_ROW_ADDED
+Result set:
+1	100
+2	200
+SQL_UPDATE_BY_BOOKMARK returned SQL_SUCCESS
+status at position 0: SQL_ROW_UPDATED, at position 65536: SQL_ROW_UPDATED
+Result set:
+1	101
+2	201
+SQL_DELETE_BY_BOOKMARK returned SQL_SUCCESS
+status at position 0: SQL_ROW_DELETED, at position 65536: SQL_ROW_DELETED
+Result set:
+disconnecting

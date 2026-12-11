@@ -1,0 +1,21 @@
+UseDeclareFetch=1;Fetch=100, 150 rows, SQL_FETCH_ABSOLUTE
+connected
+added rows in the table: 151 152 153 154
+rowset: 151 152 153 154
+delete row 2 of the rowset, id 152
+added rows in the table: 151 153 154
+disconnecting
+UseDeclareFetch=1;Fetch=100, 200 rows, SQL_FETCH_NEXT
+connected
+added rows in the table: 201 202 203 204
+rowset: 201 202 203 204
+delete row 2 of the rowset, id 202
+added rows in the table: 201 203 204
+disconnecting
+UseDeclareFetch=1;Fetch=4, 150 rows, SQL_FETCH_LAST
+connected
+added rows in the table: 151 152 153 154
+rowset: 151 152 153 154
+delete row 2 of the rowset, id 152
+added rows in the table: 151 153 154
+disconnecting

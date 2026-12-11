@@ -551,6 +551,7 @@ void	*IAsyncPG::separateXAConn(bool spinAcquired, bool continueConnection)
 //
 //	Acquire/releases SLOCK.
 //	Try to acquire CONN_CS also.
+//	Releases ELOCK for a while when it waits for CONN_CS.
 //
 //	[on exit]
 //	ELOCK is kept held.
@@ -576,6 +577,24 @@ void	*IAsyncPG::getLockedXAConn()
 				}
 				else
 					break;
+			}
+			else if (!prepared)
+			{
+				/*
+				 * Until the transaction is prepared, its work exists
+				 * only on this session, so wait for the thread that
+				 * uses the connection. Separating it would take the
+				 * session from that thread.
+				 *
+				 * That thread can hold CONN_CS while it waits for ELOCK
+				 * in isolateXAConn(), so ELOCK is released for the wait.
+				 */
+				SLOCK_RELEASE();
+				ELOCK_RELEASE();
+				Sleep(10);
+				ELOCK_ACQUIRE();
+				SLOCK_ACQUIRE();
+				continue;
 			}
 		}
 		separateXAConn(true, true);
@@ -606,6 +625,12 @@ HRESULT IAsyncPG::RequestExec(DWORD type, HRESULT res)
 #ifdef	_SLEEP_FOR_TEST_
 	/*Sleep(2000);*/
 #endif	/* _SLEEP_FOR_TEST_ */
+	/*
+	 * The prepare thread releases and acquires ELOCK while it waits for
+	 * CONN_CS in getLockedXAConn(), so wait for it without ELOCK held.
+	 */
+	if (CommitExec == type || AbortExec == type)
+		Wait_pThread(false);
 	ELOCK_ACQUIRE();
 	switch (type)
 	{
@@ -623,6 +648,14 @@ HRESULT IAsyncPG::RequestExec(DWORD type, HRESULT res)
 			if (econn = getLockedXAConn(), NULL != econn)
 			{
 				PgDtc_set_property(econn, inprogress, (void *) 1);
+				/*
+				 * After the session's transaction was rolled back or
+				 * lost, a prepare or commit would keep only the work of
+				 * the statements that ran after that. Roll that work
+				 * back too and vote no.
+				 */
+				if (PgDtc_get_property(econn, rolledBack))
+					res = E_FAIL;
 				if (E_FAIL == res)
 					PgDtc_one_phase_operation(econn, ABORT_GLOBAL_TRANSACTION);
 				else if (XACT_S_SINGLEPHASE == res)
@@ -658,7 +691,6 @@ HRESULT IAsyncPG::RequestExec(DWORD type, HRESULT res)
 			SetPrepareResult(res);
 			break;
 		case CommitExec:
-			Wait_pThread(false);
 			if (E_FAIL != res)
 			{
 				econn = getLockedXAConn();
@@ -676,14 +708,16 @@ HRESULT IAsyncPG::RequestExec(DWORD type, HRESULT res)
 			bReleaseEnlist = true;
 			break;
 		case AbortExec:
-			Wait_pThread(false);
-			if (prepared && !done)
+			if (!done)
 			{
 				econn = getLockedXAConn();
 				if (econn)
 				{
 					PgDtc_set_property(econn, inprogress, (void *) 1);
-					if (!PgDtc_two_phase_operation(econn, ROLLBACK_PREPARED, pgxid))
+					if (!prepared)
+						PgDtc_one_phase_operation(econn, ONE_PHASE_ROLLBACK);
+					else if (!PgDtc_two_phase_operation(econn,
+								ROLLBACK_PREPARED, pgxid))
 						res = E_FAIL;
 					PgDtc_set_property(econn, inprogress, (void *) 0);
 					CONN_CS_RELEASE(econn);
@@ -906,12 +940,6 @@ HRESULT STDMETHODCALLTYPE IAsyncPG::AbortRequest(BOID * pboidReason, BOOL fRetai
 #define	return	DONT_CALL_RETURN_FROM_HERE ???
 	AddRef();
 	ELOCK_ACQUIRE();
-	if (!prepared && dtcconn)
-	{
-		PgDtc_set_property(dtcconn, inprogress, (void *) 1);
-		PgDtc_one_phase_operation(dtcconn, ONE_PHASE_ROLLBACK);
-		PgDtc_set_property(dtcconn, inprogress, (void *) 0);
-	}
 	reqp = new RequestPara;
 	reqp->type = reqtype;
 	reqp->lpr = (LPVOID) this;

@@ -1,0 +1,14 @@
+connected
+SQLExecDirect: INSERT INTO rowcount_tab VALUES (1), (2) -> SQLRowCount returned 0, row count: 2
+SQLExecDirect: UPDATE rowcount_tab SET id = id + 10 -> SQLRowCount returned 0, row count: 2
+SQLExecDirect: SET application_name TO 'rowcount-no-count-test' -> SQLRowCount returned 0, row count: -1
+SQLExecDirect: RESET application_name -> SQLRowCount returned 0, row count: -1
+SQLExecDirect: ALTER TABLE rowcount_tab ALTER COLUMN id SET NOT NULL -> SQLRowCount returned 0, row count: -1
+SQLExecDirect: DELETE FROM rowcount_tab -> SQLRowCount returned 0, row count: 2
+SQLExecute: INSERT INTO rowcount_tab VALUES (1), (2) -> SQLRowCount returned 0, row count: 2
+SQLExecute: UPDATE rowcount_tab SET id = id + 10 -> SQLRowCount returned 0, row count: 2
+SQLExecute: SET application_name TO 'rowcount-no-count-test' -> SQLRowCount returned 0, row count: -1
+SQLExecute: RESET application_name -> SQLRowCount returned 0, row count: -1
+SQLExecute: ALTER TABLE rowcount_tab ALTER COLUMN id SET NOT NULL -> SQLRowCount returned 0, row count: -1
+SQLExecute: DELETE FROM rowcount_tab -> SQLRowCount returned 0, row count: 2
+disconnecting

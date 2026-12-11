@@ -621,7 +621,12 @@ EXTERN_C static int __cdecl xa_end(XID *xid, int rmid, long flags)
 
 EXTERN_C static int __cdecl xa_rollback(XID *xid, int rmid, long flags)
 {
-	int	rmcode = XAER_RMERR;
+	/*
+	 * A ROLLBACK PREPARED that fails or cannot be sent leaves the branch
+	 * prepared on the server. XAER_RMERR would allow the transaction
+	 * manager to forget it, so ask for a reopen and a retry instead.
+	 */
+	int	rmcode = XAER_RMFAIL;
 	char	pgxid[258];
 
 	XidToText(*xid, pgxid);
@@ -691,7 +696,13 @@ EXTERN_C static int __cdecl xa_prepare(XID *xid, int rmid, long flags)
 }
 EXTERN_C static int __cdecl xa_commit(XID *xid, int rmid, long flags)
 {
-	int	rmcode = XAER_RMERR;
+	/*
+	 * A COMMIT PREPARED that fails or cannot be sent leaves the branch
+	 * prepared on the server. XAER_RMERR would tell the transaction
+	 * manager that it was rolled back, so ask for a reopen and a retry
+	 * instead.
+	 */
+	int	rmcode = XAER_RMFAIL;
 	char	pgxid[258];
 
 	XidToText(*xid, pgxid);

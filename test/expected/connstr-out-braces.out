@@ -1,0 +1,10 @@
+UID and Database in braces: connected, same user yes, same database yes
+written back without braces: UID yes, DATABASE yes
+value with a semicolon: ExtraSysTablePrefixes={dd_;pqopt={application_name=injected}}}
+value with a semicolon, connecting again: application_name=[]
+value that starts with a braced part: ExtraSysTablePrefixes={{dd_}};pqopt={application_name=injected}}}
+value that starts with a braced part, connecting again: application_name=[]
+value that starts with an opening brace: ExtraSysTablePrefixes={{dd_}
+value that starts with an opening brace, connecting again: application_name=[]
+value with a closing brace: ExtraSysTablePrefixes=dd_}
+value with a closing brace, connecting again: application_name=[]

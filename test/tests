@@ -75,6 +75,9 @@ TESTBINS = exe/connect-test \
 	exe/params-batch-exec-test \
 	exe/params-batch-putdata-error-test \
 	exe/insert-batch-fold-test \
+	exe/catalog-timeout-test \
+	exe/describecol-catalog-reads-test \
+	exe/connstr-out-braces-test \
 	exe/insert-batch-fold-escape-test \
 	exe/lost-connection-commit-test \
 	exe/fetch-refcursors-test \
@@ -197,4 +200,32 @@ TESTBINS = exe/connect-test \
 	exe/catalog-name-fallback-test \
 	exe/foreignkeys-long-schema-test \
 	exe/from-function-test \
-	exe/sjis2004-backslash-test
+	exe/sjis2004-backslash-test \
+	exe/savepoint-reload-lock-test \
+	exe/ird-describe-fail-test \
+	exe/need-data-rollback-test \
+	exe/large-object-cancel-test \
+	exe/setpos-multirow-data-at-exec-test \
+	exe/bulk-error-autocommit-test \
+	exe/positioned-update-rollback-test \
+	exe/cursor-close-commit-test \
+	exe/declare-fetch-aborted-trans-test \
+	exe/query-timeout-cursor-test \
+	exe/setpos-add-status-test \
+	exe/setpos-add-status-test \
+	exe/declare-fetch-add-rollback-test \
+	exe/added-row-rollback-test \
+	exe/declare-fetch-added-rows-test \
+	exe/declare-fetch-last-test \
+	exe/setpos-refresh-test \
+	exe/rowcount-no-count-test \
+	exe/rowcount-no-count-test \
+	exe/literal-prefix-test \
+	exe/bulkadd-later-result-test \
+	exe/bulk-large-rowset-test \
+	exe/inheritance-column-order-test \
+	exe/diagrecw-second-record-test \
+	exe/diagrecw-second-record-test \
+	exe/parse-log-size-test \
+	exe/param-decimal-point-test \
+	exe/insert-ignored-rows-test

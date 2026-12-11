@@ -1,0 +1,15 @@
+connected
+item 1: marked
+item 1: committed
+item 2: mark taken back
+item 2: committed
+item 3: marked
+item 3: committed
+cursor row 1: 1 ordered
+cursor row 2: 2 new
+cursor row 3: 3 ordered
+Result set:
+1	ordered
+2	new
+3	ordered
+disconnecting

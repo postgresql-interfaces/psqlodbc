@@ -85,6 +85,11 @@ PGAPI_RowCount(HSTMT hstmt,
 		}
 	}
 
+	/*
+	 * The statement has no row count, as after SET or a command tag sent
+	 * without one. ODBC reports that as -1.
+	 */
+	*pcrow = -1;
 	return SQL_SUCCESS;
 }
 
@@ -905,9 +910,17 @@ MYLOG(DETAIL_LOG_LEVEL, "COLUMN_SCALE=" FORMAT_LEN "\n", value);
 			break;
 		case SQL_DESC_LITERAL_PREFIX:
 			p = pgtype_literal_prefix(conn, field_type);
+			/*
+			 * A NULL p makes this a numeric field below, which leaves the
+			 * buffer unwritten. A type without a prefix gets "".
+			 */
+			if (!p)
+				p = NULL_STRING;
 			break;
 		case SQL_DESC_LITERAL_SUFFIX:
 			p = pgtype_literal_suffix(conn, field_type);
+			if (!p)
+				p = NULL_STRING;
 			break;
 		case SQL_DESC_UNNAMED:
 			value = (fi && NAME_IS_NULL(fi->column_name) && NAME_IS_NULL(fi->column_alias)) ? SQL_UNNAMED : SQL_NAMED;
@@ -1459,7 +1472,8 @@ MYPRINTF(DETAIL_LOG_LEVEL, " nearest not found\n");
 static void
 move_cursor_position_if_needed(StatementClass *self, QResultClass *res)
 {
-	SQLLEN	move_offset;
+	SQLLEN	move_offset, cache_end, num_read;
+	BOOL	cursor_follows_cache;
 
 	/*
 	 * The move direction must be initialized to is_not_moving or
@@ -1476,7 +1490,23 @@ MYLOG(DETAIL_LOG_LEVEL, "BASE=" FORMAT_LEN " numb=" FORMAT_LEN " curr=" FORMAT_L
 	/* normal case */
 	res->move_offset = 0;
 	move_offset = self->currTuple - res->cursTuple;
-	if (QR_get_rowstart_in_cache(res) >= 0 &&
+	/*
+	 * A rowset that starts in the cache, or directly behind it, can be
+	 * read without a move only while the server's cursor stands where
+	 * the cache ends, because QR_next_tuple() fetches the rows behind the
+	 * cache from there. QR_move_cursor_to_last() leaves the cursor behind
+	 * the last row and the cache as it was. When the cache holds the end
+	 * of the result, the cursor behind the last row also stands where the
+	 * cache ends.
+	 */
+	cache_end = CacheIdx2GIdx((SQLLEN) res->num_cached_rows, self, res);
+	num_read = (SQLLEN) QR_get_num_total_read(res);
+	cursor_follows_cache = (res->cursTuple + 1 == cache_end ||
+				(QR_once_reached_eof(res) &&
+				 res->cursTuple >= num_read &&
+				 cache_end >= num_read));
+	if (cursor_follows_cache &&
+	    QR_get_rowstart_in_cache(res) >= 0 &&
 	     QR_get_rowstart_in_cache(res) <= res->num_cached_rows)
 	{
 		QR_set_next_in_cache(res, (QR_get_rowstart_in_cache(res) < 0) ? 0 : QR_get_rowstart_in_cache(res));
@@ -2064,7 +2094,7 @@ MYLOG(DETAIL_LOG_LEVEL, "just skipping deleted row " FORMAT_LEN "\n", currp);
 		i++;
 		if (i >= rowsetSize)
 			break;
-		stmt->bind_row = (SQLSETPOSIROW) i; /* set the binding location */
+		stmt->bind_row = i; /* set the binding location */
 		result = SC_fetch(stmt);
 	}
 	if (SQL_ERROR == result)
@@ -2152,6 +2182,12 @@ PGAPI_MoreResults(HSTMT hstmt)
 				stmt->statement_type = statement_type(cmdstr);
 			stmt->join_info = 0;
 			SC_clear_parse_method(stmt);
+			/*
+			 * A parse of the statement text reads its first command only.
+			 * Its table and keys must not be used to update this result.
+			 * SC_recycle_statement() restores the application's setting.
+			 */
+			stmt->options.scroll_concurrency = SQL_CONCUR_READ_ONLY;
 		}
 		stmt->diag_row_count = res->recent_processed_row_count;
 		SC_set_rowset_start(stmt, -1, FALSE);
@@ -2177,8 +2213,11 @@ PGAPI_MoreResults(HSTMT hstmt)
 	}
 	else
 	{
-		PGAPI_FreeStmt(hstmt, SQL_CLOSE);
-		ret = SQL_NO_DATA_FOUND;
+		/* closing the cursor may have to commit, and that can fail */
+		if (SQL_ERROR == PGAPI_FreeStmt(hstmt, SQL_CLOSE))
+			ret = SQL_ERROR;
+		else
+			ret = SQL_NO_DATA_FOUND;
 	}
 	MYLOG(0, "leaving %d\n", ret);
 	return ret;
@@ -3048,6 +3087,43 @@ MYLOG(DETAIL_LOG_LEVEL, "entering\n");
 
 static QResultClass *positioned_load(StatementClass *stmt, UInt4 flag, const UInt4 *oidint, const char *tid);
 
+/*
+ * Does the row that a logged UPDATE left behind exist ?
+ * The log has the key of the row before the UPDATE. The key after it is
+ * the one logged by the next change of the same row or, when the row
+ * wasn't changed again, the current key of the row.
+ */
+static BOOL
+IndexExists(StatementClass *stmt, QResultClass *res, const Rollback *rollback)
+{
+	const Rollback *next, *rollend = res->rollback + res->rb_count;
+	SQLLEN	index = rollback->index, kres_ridx;
+	KeySet	keys;
+
+	keys.status = 0;
+	for (next = rollback + 1; next < rollend; next++)
+	{
+		if (next->index == index)
+		{
+			keys.blocknum = next->blocknum;
+			keys.offset = next->offset;
+			keys.oid = next->oid;
+			return tupleExists(stmt, &keys);
+		}
+	}
+	kres_ridx = GIdx2KResIdx(index, stmt, res);
+	if (kres_ridx >= 0 && kres_ridx < res->num_cached_keys)
+		keys = res->keyset[kres_ridx];
+	else
+	{
+		/* only declare/fetch mode has keys out of the cache */
+		if (!QR_get_cursor(res) ||
+		    !QR_get_last_bookmark(res, index, &keys))
+			return FALSE;
+	}
+	return tupleExists(stmt, &keys);
+}
+
 static void
 UndoRollback(StatementClass *stmt, QResultClass *res, BOOL partial)
 {
@@ -3131,12 +3207,13 @@ MYLOG(DETAIL_LOG_LEVEL, "pidx=" FORMAT_LEN ",midx=" FORMAT_LEN "\n", pidx, midx)
 MYLOG(DETAIL_LOG_LEVEL, "delete[%d].index=" FORMAT_LEN "\n", j, rollback[j].index);
 								break;
 							}
-							/*else if (SQL_UPDATE == rollback[j].option)
+							else if (SQL_UPDATE == rollback[j].option)
 							{
-MYLOG(DETAIL_LOG_LEVEL, "update[%d].index=%d\n", j, rollback[j].index);
+MYLOG(DETAIL_LOG_LEVEL, "update[%d].index=" FORMAT_LEN "\n",
+	  j, rollback[j].index);
 								if (IndexExists(stmt, res, rollback + j))
 									break;
-							}*/
+							}
 						}
 					}
 					if (j <= i)
@@ -3166,6 +3243,16 @@ MYLOG(DETAIL_LOG_LEVEL, "do %d(%d)\n", i, rollback[i].option);
 			/* RemoveUpdatedAfterTheKey(res, index, &keys); is no longer needed? */
 			RemoveUpdated(res, index);
 		}
+		/*
+		 * A row added through a cursor is logged with a negative index:
+		 * its place among the added rows (see AddAdded()).
+		 * SC_pos_newload() may also have stored the row in the cache.
+		 * The global index lets the row be dropped from the cache too;
+		 * otherwise the keys and the data of the rows added later no
+		 * longer belong to the same rows.
+		 */
+		if (index < 0 && SQL_ADD == rollback[i].option)
+			index = res->num_total_read - index - 1;
 		status = 0;
 		kres_is_valid = FALSE;
 		if (index >= 0)
@@ -3289,7 +3376,6 @@ positioned_load(StatementClass *stmt, UInt4 flag, const UInt4 *oidint, const cha
 	BOOL	latest = ((flag & LATEST_TUPLE_LOAD) != 0);
 	TABLE_INFO	*ti = stmt->ti[0];
 	const char *bestqual = GET_NAME(ti->bestqual);
-	const ssize_t	from_pos = stmt->load_from_pos;
 	const char *load_stmt = stmt->load_statement;
 
 MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->bestitem), SAFE_NAME(ti->bestqual));
@@ -3311,6 +3397,14 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 			SC_set_error(stmt, STMT_EXEC_ERROR, ROW_TABLE_NOT_FOUND, func);
 			goto cleanup;
 		}
+		/*
+		 * The row is read through the statement's own FROM clause. The
+		 * select list is written for it, and '*' follows the column order
+		 * of the table named there, which a child need not share. When
+		 * bestqual is set, its condition on tableoid picks the child.
+		 * The conditions start on a new line, so a '--' comment at the
+		 * end of load_stmt does not take them in.
+		 */
 		if (tidval)
 		{
 			if (latest)
@@ -3319,10 +3413,9 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 				char	*lit_table = identifierEscape((const SQLCHAR *) quoted_table, SQL_NTS, SC_get_conn(stmt), NULL, -1, FALSE);
 
 				printfPQExpBuffer(&selstr,
-					 "%.*sfrom %s where ctid ="
+					 "%s\nwhere ctid ="
 					 " (select pg_catalog.currtid2(%s'%s', '%s'))",
-					 (int) from_pos, load_stmt,
-					 quoted_table,
+					 load_stmt,
 					 CC_literal_prefix(SC_get_conn(stmt)),
 					 lit_table ? lit_table : "",
 					 tidval);
@@ -3330,13 +3423,14 @@ MYLOG(DETAIL_LOG_LEVEL, "entering bestitem=%s bestqual=%s\n", SAFE_NAME(ti->best
 					free(lit_table);
 			}
 			else
-				printfPQExpBuffer(&selstr, "%.*sfrom %s where ctid = '%s'", (int) from_pos, load_stmt, quoted_table, tidval);
+				printfPQExpBuffer(&selstr, "%s\nwhere ctid = '%s'",
+								  load_stmt, tidval);
 		}
 		else if ((flag & USE_INSERTED_TID) != 0)
 			printfPQExpBuffer(&selstr,
-				"%.*sfrom %s where ctid ="
+				"%s\nwhere ctid ="
 				" (select pg_catalog.currtid(0, '(0,0)'))",
-				(int) from_pos, load_stmt, quoted_table);
+				load_stmt);
 		/*
 		else if (bestitem && oidint)
 		{
@@ -3810,7 +3904,7 @@ static SQLLEN LoadFromKeyset_inh(StatementClass *stmt, QResultClass * res, int r
 	PQExpBufferData	qval = {0};
 	int	keys_per_fetch = 10;
 	const char *load_stmt = stmt->load_statement;
-	const ssize_t	from_pos = stmt->load_from_pos;
+	const char *bestqual = GET_NAME(stmt->ti[0]->bestqual);
 
 MYLOG(0, "entering in rows_per_fetch=%d limitrow=" FORMAT_LEN "\n", rows_per_fetch, limitrow);
 	new_oid = 0;
@@ -3924,8 +4018,22 @@ MYLOG(0, "entering in rows_per_fetch=%d limitrow=" FORMAT_LEN "\n", rows_per_fet
 							 __FUNCTION__);
 				goto cleanup;
 			}
-			printfPQExpBuffer(&qval, "%.*sfrom %s where ctid in (",
-							  (int) from_pos, load_stmt, quoted_table);
+			/*
+			 * The rows are read through the statement's own FROM clause,
+			 * as in positioned_load(). When bestqual is set, its
+			 * condition on tableoid picks the child.
+			 * The table name from ti_quote() is not used in the query.
+			 * The call is made for its check: when the cursor's table
+			 * oid is known, ti_quote() refuses a row whose table is not
+			 * that table or one of its descendants.
+			 */
+			printfPQExpBuffer(&qval, "%s\nwhere ", load_stmt);
+			if (bestqual && 0 != new_oid)
+			{
+				appendPQExpBuffer(&qval, bestqual, new_oid);
+				appendPQExpBufferStr(&qval, " and ");
+			}
+			appendPQExpBufferStr(&qval, "ctid in (");
 		}
 		if (new_oid != oid)
 			oid = new_oid;
@@ -4134,6 +4242,18 @@ QR_get_rowstart_in_cache(res), SC_get_rowset_start(stmt), stmt->options.cursor_t
 					res->count_keyset_allocated = tuple_size;
 				}
 				KeySetSet(tuple_new, qres->num_fields, res->num_key_fields, res->keyset + kres_ridx, TRUE);
+				/*
+				 * The status is set here, where the place of the key is
+				 * known. The number of rows in the result does not give
+				 * that place: the added rows are counted only once the
+				 * end of the result is known, and the key is not always
+				 * stored.
+				 */
+				res->keyset[kres_ridx].status = SQL_ROW_ADDED;
+				if (CC_is_in_trans(SC_get_conn(stmt)))
+					res->keyset[kres_ridx].status |= CURS_SELF_ADDING;
+				else
+					res->keyset[kres_ridx].status |= CURS_SELF_ADDED;
 				res->num_cached_keys++;
 			}
 			if (appendData)
@@ -4231,7 +4351,7 @@ typedef struct
 	QResultClass	*res;
 	StatementClass	*stmt, *qstmt;
 	IRDFields	*irdflds;
-	SQLSETPOSIROW		irow;
+	SQLULEN		irow;
 	SQLULEN		global_ridx;
 	KeySet		old_keyset;
 }	pup_cdata;
@@ -4292,7 +4412,7 @@ MYLOG(DETAIL_LOG_LEVEL, "irow_update ret=%d,%d\n", ret, SC_get_errornumber(s->qs
 }
 RETCODE
 SC_pos_update(StatementClass *stmt,
-		  SQLSETPOSIROW irow, SQLULEN global_ridx, const KeySet *keyset)
+		  SQLULEN irow, SQLULEN global_ridx, const KeySet *keyset)
 {
 	CSTR	func = "SC_pos_update";
 	int			i,
@@ -4326,7 +4446,8 @@ SC_pos_update(StatementClass *stmt,
 		SC_set_error(s.stmt, STMT_INVALID_CURSOR_STATE_ERROR, "Null statement result in SC_pos_update.", func);
 		return SQL_ERROR;
 	}
-	MYLOG(0, "entering " FORMAT_POSIROW "+" FORMAT_LEN " fi=%p ti=%p\n", s.irow, QR_get_rowstart_in_cache(s.res), fi, s.stmt->ti);
+	MYLOG(0, "entering " FORMAT_ULEN "+" FORMAT_LEN " fi=%p ti=%p\n", s.irow,
+		  QR_get_rowstart_in_cache(s.res), fi, s.stmt->ti);
 	if (SC_update_not_ready(stmt))
 		parse_statement(s.stmt, TRUE);	/* not preferable */
 	if (!SC_is_updatable(s.stmt))
@@ -4556,7 +4677,7 @@ cleanup:
 }
 RETCODE
 SC_pos_delete(StatementClass *stmt,
-		  SQLSETPOSIROW irow, SQLULEN global_ridx, const KeySet *keyset)
+		  SQLULEN irow, SQLULEN global_ridx, const KeySet *keyset)
 {
 	CSTR	func = "SC_pos_update";
 	UWORD		offset;
@@ -4810,7 +4931,7 @@ typedef struct
 	QResultClass	*res;
 	StatementClass	*stmt, *qstmt;
 	IRDFields	*irdflds;
-	SQLSETPOSIROW		irow;
+	SQLULEN		irow;
 }	padd_cdata;
 
 static RETCODE
@@ -4822,7 +4943,7 @@ pos_add_callback(RETCODE retcode, void *para)
 
 	if (s->updyes)
 	{
-		SQLSETPOSIROW	brow_save;
+		SQLULEN	brow_save;
 
 		MYLOG(0, "entering ret=%d\n", ret);
 		brow_save = s->stmt->bind_row;
@@ -4840,23 +4961,6 @@ pos_add_callback(RETCODE retcode, void *para)
 		SC_error_copy(s->stmt, s->qstmt, TRUE);
 	PGAPI_FreeStmt((HSTMT) s->qstmt, SQL_DROP);
 	s->qstmt = NULL;
-	if (SQL_SUCCESS == ret && s->res->keyset)
-	{
-		SQLLEN	global_ridx = QR_get_num_total_tuples(s->res) - 1;
-		ConnectionClass	*conn = SC_get_conn(s->stmt);
-		SQLLEN	kres_ridx;
-		UWORD	status = SQL_ROW_ADDED;
-
-		if (CC_is_in_trans(conn))
-			status |= CURS_SELF_ADDING;
-		else
-			status |= CURS_SELF_ADDED;
-		kres_ridx = GIdx2KResIdx(global_ridx, s->stmt, s->res);
-		if (kres_ridx >= 0 && kres_ridx < s->res->num_cached_keys)
-		{
-			s->res->keyset[kres_ridx].status = status;
-		}
-	}
 	if (s->irdflds->rowStatusArray)
 	{
 		switch (ret)
@@ -4878,7 +4982,7 @@ pos_add_callback(RETCODE retcode, void *para)
 
 RETCODE
 SC_pos_add(StatementClass *stmt,
-		   SQLSETPOSIROW irow)
+		   SQLULEN irow)
 {
 	CSTR	func = "SC_pos_add";
 	int			num_cols,
@@ -5069,22 +5173,41 @@ cleanup:
  */
 
 RETCODE
-SC_pos_refresh(StatementClass *stmt, SQLSETPOSIROW irow , SQLULEN global_ridx)
+SC_pos_refresh(StatementClass *stmt, SQLULEN irow , SQLULEN global_ridx)
 {
+	CSTR	func = "SC_pos_refresh";
 	RETCODE	ret;
 	IRDFields	*irdflds = SC_get_IRDF(stmt);
+	QResultClass	*res;
 	/* save the last_fetch_count */
 	SQLLEN		last_fetch = stmt->last_fetch_count;
 	SQLLEN		last_fetch2 = stmt->last_fetch_count_include_ommitted;
-	SQLSETPOSIROW	bind_save = stmt->bind_row;
-	BOOL		tuple_reload = FALSE;
+	SQLULEN		bind_save = stmt->bind_row;
+	/* and the position, SC_fetch() moves it */
+	SQLLEN		currTuple_save = stmt->currTuple;
+	SQLLEN		next_save = 0, res_ridx;
+	TupleField	*tuple_save = NULL;
+	BOOL		tuple_reload = FALSE, useCursor;
 
+	if (!(res = SC_get_Curres(stmt)))
+	{
+		SC_set_error(stmt, STMT_INVALID_CURSOR_STATE_ERROR,
+					 "Null statement result in SC_pos_refresh.", func);
+		return SQL_ERROR;
+	}
+	/* SC_fetch() copies the row from the cache */
+	res_ridx = GIdx2CacheIdx(global_ridx, stmt, res);
+	if (res_ridx < 0 || res_ridx >= QR_get_num_cached_tuples(res))
+	{
+		SC_set_error(stmt, STMT_ROW_OUT_OF_RANGE,
+					 "the row is not in the rowset", func);
+		return SQL_ERROR;
+	}
 	if (stmt->options.cursor_type == SQL_CURSOR_KEYSET_DRIVEN)
 		tuple_reload = TRUE;
 	else
 	{
-		QResultClass	*res = SC_get_Curres(stmt);
-		if (res && res->keyset)
+		if (res->keyset)
 		{
 			SQLLEN kres_ridx = GIdx2KResIdx(global_ridx, stmt, res);
 			if (kres_ridx >= 0 && kres_ridx < QR_get_num_cached_tuples(res))
@@ -5100,11 +5223,33 @@ SC_pos_refresh(StatementClass *stmt, SQLSETPOSIROW irow , SQLULEN global_ridx)
 			return ret;
 	}
 	stmt->bind_row = irow;
+	/*
+	 * SC_fetch() doesn't fetch the current row but the one following it,
+	 * which is the row next to currTuple, or with declare/fetch the next
+	 * one to read in the cache. So step back to the row before the one
+	 * to refresh, the same way as PGAPI_ExtendedFetch() does before it
+	 * fetches a rowset.
+	 */
+	stmt->currTuple = (SQLLEN) global_ridx - 1;
+	useCursor = (SC_is_fetchcursor(stmt) && NULL != QR_get_cursor(res));
+	if (useCursor)
+	{
+		next_save = res->fetch_number;
+		tuple_save = res->tupleField;
+		QR_set_next_in_cache(res, res_ridx);
+	}
 	ret = SC_fetch(stmt);
 	/* restore the last_fetch_count */
 	stmt->last_fetch_count = last_fetch;
 	stmt->last_fetch_count_include_ommitted = last_fetch2;
 	stmt->bind_row = bind_save;
+	/* and the position */
+	stmt->currTuple = currTuple_save;
+	if (useCursor)
+	{
+		QR_set_next_in_cache(res, next_save);
+		res->tupleField = tuple_save;
+	}
 	if (irdflds->rowStatusArray)
 	{
 		switch (ret)
@@ -5135,7 +5280,8 @@ typedef struct
 	GetDataInfo	*gdata;
 	SQLLEN	idx, start_row, end_row, ridx;
 	UWORD	fOption;
-	SQLSETPOSIROW	irow, nrow, processed;
+	SQLSETPOSIROW	irow;
+	SQLULEN	nrow, processed;
 }	spos_cdata;
 static
 RETCODE spos_callback(RETCODE retcode, void *para)
@@ -5258,7 +5404,8 @@ RETCODE spos_callback(RETCODE retcode, void *para)
 	res->recent_processed_row_count = s->stmt->diag_row_count = s->processed;
 	if (opts) /* logging */
 	{
-		MYLOG(DETAIL_LOG_LEVEL, "processed=" FORMAT_POSIROW " ret=%d rowset=" FORMAT_LEN, s->processed, ret, opts->size_of_rowset_odbc2);
+		MYLOG(DETAIL_LOG_LEVEL, "processed=" FORMAT_ULEN " ret=%d rowset="
+			  FORMAT_LEN, s->processed, ret, opts->size_of_rowset_odbc2);
 		MYPRINTF(DETAIL_LOG_LEVEL, "," FORMAT_LEN "\n", opts->size_of_rowset);
 	}
 

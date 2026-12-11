@@ -1,0 +1,8 @@
+connected
+-- timeout 1s, the table is locked
+SQLColumns: cancelled with SQLSTATE HY000
+SQLStatistics: cancelled with SQLSTATE HY000
+SELECT with an updatable cursor: cancelled with SQLSTATE 57014
+-- timeout 1s, the table is not locked
+SQLColumns: 2 rows
+disconnecting

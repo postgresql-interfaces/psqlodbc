@@ -3,8 +3,9 @@
  *
  * The rows of an INSERT that ends with a single VALUES tuple fold into one
  * multi-row INSERT, so that the server parses and plans the statement once
- * for the batch instead of once per row. A statement of any other shape is
- * sent as one statement per row.
+ * for the batch instead of once per row. Any other statement is sent as one
+ * statement per row. That includes a tuple under WITH or after UNION,
+ * INTERSECT or EXCEPT, and a text of more than one statement.
  *
  * A statement level trigger counts the INSERT commands the server runs,
  * which is how each case below shows whether its rows folded. Either way
@@ -55,9 +56,21 @@ array_insert(const char *sql, int null_row)
 	SQLUSMALLINT	status[ROWCNT];
 	SQLULEN		processed = 0;
 	SQLLEN		rowcount = -1;
+	const char	*p;
 	int		i;
 
-	printf("\nexecuting \"%s\" for %d rows", sql, ROWCNT);
+	/* a CR or LF in the statement is printed as \r or \n */
+	printf("\nexecuting \"");
+	for (p = sql; *p; p++)
+	{
+		if ('\r' == *p)
+			printf("\\r");
+		else if ('\n' == *p)
+			printf("\\n");
+		else
+			putchar(*p);
+	}
+	printf("\" for %d rows", ROWCNT);
 	if (null_row >= 0)
 		printf(", row %d null", null_row);
 	printf("\n");
@@ -142,7 +155,8 @@ int main(int argc, char **argv)
 	SQLRETURN	rc;
 	HSTMT		hstmt = SQL_NULL_HSTMT;
 
-	test_connect();
+	/* the cases with a CR LF pair need the conversion on every platform */
+	test_connect_ext("LFConversion=1");
 
 	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt);
 	CHECK_CONN_RESULT(rc, "failed to allocate stmt handle", conn);
@@ -228,6 +242,40 @@ int main(int argc, char **argv)
 	 */
 	array_insert("INSERT INTO test_fold AS values"
 		     " SELECT * FROM unnest(ARRAY[?], ARRAY[?])", -1);
+	report_and_reset(hstmt);
+
+	/*
+	 * A statement in front of the INSERT runs once for every row, so a
+	 * text of two statements refuses the fold.
+	 */
+	array_insert("INSERT INTO test_fold"
+		     " SELECT 100 + count(*), 'count' FROM test_fold;"
+		     " INSERT INTO test_fold VALUES (?, ?)", -1);
+	report_and_reset(hstmt);
+
+	/*
+	 * A VALUES list that is the last operand of a set operation refuses
+	 * the fold: the SELECT in front of it runs once per command.
+	 */
+	array_insert("INSERT INTO test_fold"
+		     " SELECT 10 + count(*), 'count' FROM test_fold"
+		     " UNION ALL VALUES (?, ?)", -1);
+	report_and_reset(hstmt);
+
+	/* With LFConversion=1, a CR LF pair ends the keyword in the same way */
+	array_insert("INSERT INTO test_fold"
+		     " SELECT 10 + count(*), 'count' FROM test_fold"
+		     " UNION\r\nALL VALUES (?, ?)", -1);
+	report_and_reset(hstmt);
+
+	/* So does a VALUES list under a WITH clause */
+	array_insert("INSERT INTO test_fold"
+		     " WITH w AS (SELECT count(*) AS n FROM test_fold)"
+		     " VALUES (? + (SELECT n FROM w), ?)", -1);
+	report_and_reset(hstmt);
+
+	/* A CR LF pair between VALUES and its tuple keeps the rows folding */
+	array_insert("INSERT INTO test_fold VALUES\r\n(?, ?)", -1);
 	report_and_reset(hstmt);
 
 	/* The trigger holds the function, so the table goes first */

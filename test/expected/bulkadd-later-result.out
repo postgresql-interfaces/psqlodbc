@@ -1,0 +1,36 @@
+connected
+-- the second result of a batch
+concurrency: read-only
+SQL_ADD failed
+HY092=the statement is read-only
+bulkadd_admins:
+Result set:
+1	root
+bulkadd_visitors:
+Result set:
+2	guest
+-- one SELECT on the same statement handle
+concurrency: updatable
+SQL_ADD succeeded
+bulkadd_admins:
+Result set:
+1	root
+bulkadd_visitors:
+Result set:
+2	guest
+3	alice
+-- a read-only cursor
+concurrency: read-only
+SQL_ADD failed
+HY092=the statement is read-only
+bulkadd_admins:
+Result set:
+1	root
+bulkadd_visitors:
+Result set:
+2	guest
+3	alice
+-- fetch by bookmark on the second result of a batch
+SQL_FETCH_BY_BOOKMARK failed
+HYC00=SQL_FETCH_BY_BOOKMARK needs an updatable cursor
+disconnecting

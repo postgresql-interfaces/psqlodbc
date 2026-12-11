@@ -799,6 +799,49 @@ static void set_server_decimal_point(char *num, SQLLEN len)
 }
 
 /*
+ * The same for a parameter value, which may be in the application's
+ * buffer. That buffer is input only and need not be writable, so a decimal
+ * separator found there is replaced in a copy. The copy is kept in
+ * '*allocbuf', which the caller frees, and '*value' is set to it. A value
+ * that already is '*allocbuf' is modified in place.
+ *
+ * Returns FALSE if there is no memory for the copy.
+ */
+static BOOL
+set_server_decimal_point_param(const char **value, SQLLEN len, char **allocbuf)
+{
+	char current_decimal_point = get_current_decimal_point();
+	const char *str;
+	SQLLEN i;
+
+	if ('.' == current_decimal_point)
+		return TRUE;
+	/* '*value' need not be null-terminated when a length is given */
+	for (i = 0, str = *value; ; i++, str++)
+	{
+		if ((len != SQL_NTS && i >= len) || '\0' == *str)
+			return TRUE;	/* without a separator */
+		if (*str == current_decimal_point)
+			break;
+	}
+	if (*value != *allocbuf)
+	{
+		size_t	copylen = (len == SQL_NTS) ? strlen(*value) : (size_t) len;
+		char	*copy = malloc(copylen + 1);
+
+		if (!copy)
+			return FALSE;
+		memcpy(copy, *value, copylen);
+		copy[copylen] = '\0';
+		if (*allocbuf)
+			free(*allocbuf);
+		*value = *allocbuf = copy;
+	}
+	(*allocbuf)[i] = '.';
+	return TRUE;
+}
+
+/*
  * Inverse of set_server_decimal_point.
  */
 static void set_client_decimal_point(char *num)
@@ -819,6 +862,8 @@ static void set_client_decimal_point(char *num)
 }
 #else
 static void set_server_decimal_point(char *num) {}
+static BOOL set_server_decimal_point_param(const char **value, SQLLEN len,
+										   char **allocbuf) { return TRUE; }
 static void set_client_decimal_point(char *num, BOOL) {}
 #endif /* HAVE_LOCALE_H */
 
@@ -1399,7 +1444,7 @@ copy_and_convert_field(StatementClass *stmt,
 				rgbValueOffset;
 	char	   *rgbValueBindRow = NULL;
 	SQLLEN		*pcbValueBindRow = NULL, *pIndicatorBindRow = NULL;
-	SQLSETPOSIROW		bind_row = stmt->bind_row;
+	SQLULEN		bind_row = stmt->bind_row;
 	int			bind_size = opts->bind_size;
 	int			result = COPY_OK;
 	const ConnectionClass	*conn = SC_get_conn(stmt);
@@ -1991,7 +2036,8 @@ MYLOG(DETAIL_LOG_LEVEL, "2stime fr=%d\n", std_time.fr);
 				else
 					*((UCHAR *) rgbValue + bind_row) = pg_atoi(neut_str);
 
-				 MYLOG(99, "SQL_C_BIT: bind_row = " FORMAT_POSIROW " val = %d, cb = " FORMAT_LEN ", rgb=%d\n",
+				 MYLOG(99, "SQL_C_BIT: bind_row = " FORMAT_ULEN
+					" val = %d, cb = " FORMAT_LEN ", rgb=%d\n",
 					bind_row, pg_atoi(neut_str), cbValueMax, *((UCHAR *)rgbValue));
 				break;
 
@@ -4190,6 +4236,29 @@ track_values_tuple(QueryParse *qp, const QueryBuild *qb,
 	    VST_NO_FOLD == qp->values_state)
 		return;
 
+	/* a ';' between two statements refuses the fold in any state */
+	if (';' == oldchar && !at_final_semicolon(qp))
+	{
+		qp->values_state = VST_NO_FOLD;
+		return;
+	}
+	/*
+	 * A VALUES list under WITH, or one that is an operand of a set
+	 * operation, has a query in front of it that the server runs once per
+	 * command, so folding would change the result.
+	 */
+	if (VST_BEFORE_VALUES == qp->values_state &&
+	    0 == qp->paren_level &&
+	    QP_IN_IDENT_KEYWORD == pt->in_status &&
+	    (stricmp(pt->finished_token, "with") == 0 ||
+	     stricmp(pt->finished_token, "union") == 0 ||
+	     stricmp(pt->finished_token, "intersect") == 0 ||
+	     stricmp(pt->finished_token, "except") == 0))
+	{
+		qp->values_state = VST_NO_FOLD;
+		return;
+	}
+
 	if (VST_BEFORE_VALUES == qp->values_state &&
 	    0 == qp->paren_level &&
 	    6 == pt->token_len &&
@@ -4493,7 +4562,11 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 		 PG_CARRIAGE_RETURN == oldchar &&
 		 qp->opos + 1 < qp->stmt_len &&
 		 PG_LINEFEED == qp->statement[qp->opos + 1])
+	{
+		/* the CR can end a keyword, which track_values_tuple() must see */
+		track_values_tuple(qp, qb, pt, oldchar);
 		return SQL_SUCCESS;
+	}
 
 	/*
 	 * Handle literals (date, time, timestamp) and ODBC scalar
@@ -6158,8 +6231,15 @@ MYLOG(0, "cvt_null_date_string=%d pgtype=%d send_buf=%p\n", conn->connInfo.cvt_n
 				case PG_TYPE_FLOAT4:
 				case PG_TYPE_FLOAT8:
 				case PG_TYPE_NUMERIC:
-					if (NULL != send_buf)
-						set_server_decimal_point((char *) send_buf, used);
+					if (NULL != send_buf &&
+						!set_server_decimal_point_param(&send_buf, used,
+														&allocbuf))
+					{
+						qb->errormsg =
+							"Could not allocate memory for the parameter";
+						qb->errornumber = STMT_NO_MEMORY_ERROR;
+						goto cleanup;
+					}
 					break;
 			}
 			if (!send_buf)
@@ -6398,14 +6478,24 @@ MYLOG(0, "cvt_null_date_string=%d pgtype=%d send_buf=%p\n", conn->connInfo.cvt_n
 			/* must be quoted (0 or 1 is ok to use inside the quotes) */
 
 		case SQL_REAL:
-			if (NULL != send_buf)
-				set_server_decimal_point((char *) send_buf, used);
+			if (NULL != send_buf &&
+				!set_server_decimal_point_param(&send_buf, used, &allocbuf))
+			{
+				qb->errormsg = "Could not allocate memory for the parameter";
+				qb->errornumber = STMT_NO_MEMORY_ERROR;
+				goto cleanup;
+			}
 			lastadd = "::float4";
 			break;
 		case SQL_FLOAT:
 		case SQL_DOUBLE:
-			if (NULL != send_buf)
-				set_server_decimal_point((char *) send_buf, used);
+			if (NULL != send_buf &&
+				!set_server_decimal_point_param(&send_buf, used, &allocbuf))
+			{
+				qb->errormsg = "Could not allocate memory for the parameter";
+				qb->errornumber = STMT_NO_MEMORY_ERROR;
+				goto cleanup;
+			}
 			lastadd = "::float8";
 			break;
 		case SQL_NUMERIC:

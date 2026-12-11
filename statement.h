@@ -241,7 +241,7 @@ struct StatementClass_
 							 * change/FETCH_NEXT */
 	SQLLEN		rowset_start;	/* start of rowset (an absolute row
 								 * number) */
-	SQLSETPOSIROW	bind_row;	/* current offset for Multiple row/column
+	SQLULEN		bind_row;	/* current offset for Multiple row/column
 						 * binding */
 	Int2		current_col;	/* current column for GetData -- used to
 						 * handle multiple calls */
@@ -582,6 +582,7 @@ void		SC_set_rowset_start(StatementClass *self, SQLLEN, BOOL);
 void		SC_inc_rowset_start(StatementClass *self, SQLLEN);
 void		SC_free_processed_statements(StatementClass *self);
 RETCODE		SC_initialize_stmts(StatementClass *self, BOOL);
+void		SC_apply_query_timeout(StatementClass *self);
 RETCODE		SC_execute(StatementClass *self);
 RETCODE		SC_fetch(StatementClass *self);
 void		SC_free_params(StatementClass *self, char option);
@@ -590,11 +591,13 @@ time_t		SC_get_time(StatementClass *self);
 struct tm	*SC_get_localtime(StatementClass *self);
 SQLLEN		SC_get_int4_bookmark(StatementClass *self);
 RETCODE		SC_pos_reload(StatementClass *self, SQLULEN index, UInt2 *, Int4);
-RETCODE		SC_pos_update(StatementClass *self, SQLSETPOSIROW irow, SQLULEN index, const KeySet *keyset);
-RETCODE		SC_pos_delete(StatementClass *self, SQLSETPOSIROW irow, SQLULEN index, const KeySet *keyset);
-RETCODE		SC_pos_refresh(StatementClass *self, SQLSETPOSIROW irow, SQLULEN index);
+RETCODE		SC_pos_update(StatementClass *self, SQLULEN irow, SQLULEN index,
+						  const KeySet *keyset);
+RETCODE		SC_pos_delete(StatementClass *self, SQLULEN irow, SQLULEN index,
+						  const KeySet *keyset);
+RETCODE		SC_pos_refresh(StatementClass *self, SQLULEN irow, SQLULEN index);
 RETCODE		SC_pos_fetch(StatementClass *self, const PG_BM *pg_bm);
-RETCODE		SC_pos_add(StatementClass *self, SQLSETPOSIROW irow);
+RETCODE		SC_pos_add(StatementClass *self, SQLULEN irow);
 RETCODE		SC_fetch_by_bookmark(StatementClass *self);
 int		SC_Create_bookmark(StatementClass *stmt, BindInfoClass *bookmark, Int4 row_pos, Int4 currTuple, const KeySet *keyset);
 PG_BM		SC_Resolve_bookmark(const ARDFields *opts, Int4 idx);

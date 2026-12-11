@@ -265,6 +265,8 @@ SQLGetDescFieldW(SQLHDESC hdesc, SQLSMALLINT iRecord, SQLSMALLINT iField,
 			bMax = cbValueMax * 3 / WCLEN;
 			rgbV = malloc(bMax + 1);
 			pcbV = &blen;
+			/* the truncation is recorded under the same lock as the read */
+			DescLockHandle(hdesc, NULL);
 			for (rgbVt = rgbV;; bMax = blen + 1, rgbVt = realloc(rgbV, bMax))
 			{
 				if (!rgbVt)
@@ -273,9 +275,7 @@ SQLGetDescFieldW(SQLHDESC hdesc, SQLSMALLINT iRecord, SQLSMALLINT iField,
 					break;
 				}
 				rgbV = rgbVt;
-				DescLockHandle(hdesc, NULL);
 				ret = PGAPI_GetDescField(hdesc, iRecord, iField, rgbV, bMax, pcbV);
-				DescUnlockHandle(hdesc, NULL);
 				if (SQL_SUCCESS_WITH_INFO != ret || blen < bMax)
 					break;
 			}
@@ -291,6 +291,7 @@ SQLGetDescFieldW(SQLHDESC hdesc, SQLSMALLINT iRecord, SQLSMALLINT iField,
 				if (pcbValue)
 					*pcbValue = blen * WCLEN;
 			}
+			DescUnlockHandle(hdesc, NULL);
 			if (rgbV)
 				free(rgbV);
 			break;
@@ -387,9 +388,9 @@ SQLGetDiagRecW(SQLSMALLINT fHandleType,
 	{
 		if (szSqlState)
 			utf8_to_ucs2(qstr_ansi, -1, szSqlState, 6);
-		if (mtxt && tlen <= cbErrorMsgMax)
+		if (mtxt)
 		{
-			SQLSMALLINT	wlen = tlen;
+			SQLSMALLINT	wlen = tlen, reclen = tlen;
 			const char *whole = skip_partial_utf8(mtxt, &wlen, buflen);
 			SQLULEN ulen = utf8_to_ucs2_lf(whole, wlen, FALSE, szErrorMsg, cbErrorMsgMax, TRUE);
 			if (ulen == (SQLULEN) -1)
@@ -399,6 +400,15 @@ SQLGetDiagRecW(SQLSMALLINT fHandleType,
 				ucs2_terminate_output(szErrorMsg, cbErrorMsgMax, ulen);
 				tlen = (SQLSMALLINT) ulen;
 			}
+			/*
+			 * A record after the first has the size that an earlier
+			 * request set, see ER_ReturnError(), and may not fit this
+			 * buffer. The converted text is then the beginning of the
+			 * record; report the length of the whole record, as
+			 * SQLGetDiagRec() does.
+			 */
+			if (tlen >= 0 && reclen >= cbErrorMsgMax)
+				tlen = reclen;
 			if (tlen >= cbErrorMsgMax)
 				ret = SQL_SUCCESS_WITH_INFO;
 			else if (tlen < 0)
@@ -686,7 +696,9 @@ SQLGetDescRecW(SQLHDESC DescriptorHandle,
 		buflen = (BufferLength < SHRT_MAX / 3) ? BufferLength * 3 : SHRT_MAX;
 		if (NULL == (NameA = malloc(buflen)))
 		{
+			DescLockHandle(DescriptorHandle, NULL);
 			DC_set_error((DescriptorClass *) DescriptorHandle, DESC_NO_MEMORY_ERROR, "Could not allocate memory for the name");
+			DescUnlockHandle(DescriptorHandle, NULL);
 			return SQL_ERROR;
 		}
 		NameA[0] = '\0';

@@ -51,7 +51,7 @@
 								 * at a time */
 
 static SQLRETURN CC_lookup_lo(ConnectionClass *self);
-static int  CC_close_eof_cursors(ConnectionClass *self);
+static BOOL CC_close_eof_cursors(ConnectionClass *self);
 
 static void LIBPQ_update_transaction_status(ConnectionClass *self);
 
@@ -491,9 +491,22 @@ CC_commit(ConnectionClass *self)
 	char	ret = TRUE;
 	if (CC_is_in_trans(self))
 	{
-		if (!CC_is_in_error_trans(self))
-			CC_close_eof_cursors(self);
-		if (CC_is_in_trans(self))
+		/*
+		 * In autocommit mode, closing the last cursor sends the COMMIT
+		 * along with the close, and any close may find that the
+		 * connection is lost. Either ends the transaction, so finding
+		 * none left to commit below does not mean that it was committed.
+		 */
+		if (!CC_is_in_error_trans(self) && !CC_close_eof_cursors(self))
+			ret = FALSE;	/* QR_close() has set the error */
+		else if (CONN_DOWN == self->status)
+		{
+			CC_set_error_if_not_set(self, CONNECTION_COMMUNICATION_ERROR,
+									"Could not commit, the connection was lost",
+									__FUNCTION__);
+			ret = FALSE;
+		}
+		else if (CC_is_in_trans(self))
 		{
 			QResultClass *res = CC_send_query(self, cmtcmd, NULL, 0, NULL);
 			MYLOG(0, "  sending COMMIT!\n");
@@ -841,7 +854,11 @@ CC_cleanup(ConnectionClass *self, BOOL keepCommunication)
 			self->stmts[i] = NULL;
 		}
 	}
-	/* Detach all the descs on this connection */
+	/*
+	 * Detach all the descs on this connection. PGAPI_FreeDesc() may be
+	 * freeing one of them on another thread, hence the connection lock.
+	 */
+	CONNLOCK_ACQUIRE(self);
 	for (i = 0; i < self->num_descs; i++)
 	{
 		desc = self->descs[i];
@@ -851,6 +868,7 @@ CC_cleanup(ConnectionClass *self, BOOL keepCommunication)
 			self->descs[i] = NULL;
 		}
 	}
+	CONNLOCK_RELEASE(self);
 
 	/* Check for translation dll */
 #ifdef WIN32
@@ -1710,14 +1728,20 @@ CC_get_error(ConnectionClass *self, int *number, char **message)
 }
 
 
-static int CC_close_eof_cursors(ConnectionClass *self)
+/*
+ *	In autocommit mode, closing the last cursor commits the transaction,
+ *	see QR_close(). Returns FALSE if a close failed and left no
+ *	transaction.
+ */
+static BOOL CC_close_eof_cursors(ConnectionClass *self)
 {
-	int	i, ccount = 0;
+	int	i;
+	BOOL	ret = TRUE;
 	StatementClass	*stmt;
 	QResultClass	*res;
 
 	if (!self->ncursors)
-		return ccount;
+		return ret;
 	CONNLOCK_ACQUIRE(self);
 	for (i = 0; i < self->num_stmts; i++)
 	{
@@ -1732,14 +1756,18 @@ static int CC_close_eof_cursors(ConnectionClass *self)
 				if (QR_get_num_cached_tuples(res) >= QR_get_num_total_tuples(res) ||
 					SQL_CURSOR_FORWARD_ONLY == stmt->options.cursor_type)
 				{
-					QR_close(res);
-					ccount++;
+					/*
+					 * A failed close that left the transaction open did
+					 * not try to commit; CC_commit() sends the COMMIT.
+					 */
+					if (!QR_close(res) && !CC_is_in_trans(self))
+						ret = FALSE;
 				}
 			}
 		}
 	}
 	CONNLOCK_RELEASE(self);
-	return ccount;
+	return ret;
 }
 
 /*
@@ -1872,8 +1900,9 @@ void	CC_on_commit(ConnectionClass *conn)
 	 * every clean transition to idle comes here, including the one
 	 * CC_abort() relies on. There is no way to tell them apart from
 	 * here, so the server-side value must be treated as unknown. Any
-	 * guess can disagree with the server, and SC_execute() skips the SET
-	 * a statement needs whenever its timeout equals the wrong guess.
+	 * guess can disagree with the server, and SC_apply_query_timeout()
+	 * skips the SET a statement needs whenever its timeout equals the
+	 * wrong guess.
 	 */
 	if (conn->stmt_timeout_set_in_trans)
 	{
@@ -1911,6 +1940,21 @@ MYLOG(0, "entering opt=%x\n", opt);
 			CC_set_no_trans(conn);
 			CC_set_no_manual_trans(conn);
 			set_no_trans = TRUE;
+#ifdef	_HANDLE_ENLIST_IN_DTC_
+			/*
+			 * The work of the global transaction on this session is
+			 * gone, and a later statement starts a local transaction
+			 * that the global transaction must not commit. A rollback
+			 * of a transaction that began with the current statement
+			 * discards only that statement, as a ROLLBACK TO SAVEPOINT
+			 * does, so the later statements are the work of the
+			 * global transaction. A lost session cannot run them, and
+			 * its vote must be no.
+			 */
+			if (CC_is_in_global_trans(conn) &&
+				(0 != (opt & CONN_DEAD) || !CC_stmt_began_trans(conn)))
+				CC_set_dtc_rolled_back(conn);
+#endif /* _HANDLE_ENLIST_IN_DTC_ */
 			/* the ROLLBACK also undid SET statement_timeout */
 			if (conn->stmt_timeout_set_in_trans)
 			{
@@ -1962,8 +2006,8 @@ MYLOG(0, "entering\n");
 	CONNLOCK_ACQUIRE(conn);
 	/*
 	 * ROLLBACK TO SAVEPOINT undoes SET statement_timeout when the SET
-	 * came after the savepoint. We don't know, so have SC_execute()
-	 * issue it again.
+	 * came after the savepoint. We don't know, so have
+	 * SC_apply_query_timeout() issue it again.
 	 */
 	if (conn->stmt_timeout_set_in_trans)
 		conn->stmt_timeout_in_effect = STMT_TIMEOUT_UNKNOWN;
@@ -2236,6 +2280,14 @@ CC_send_query_append(ConnectionClass *self, const char *query, QueryInfo *qi, UD
 	}
 
 	/*
+	 * A query sent for a statement runs under that statement's
+	 * SQL_ATTR_QUERY_TIMEOUT. The later FETCHes of a cursor, a positioned
+	 * DELETE and the reload of a row come here without SC_execute().
+	 */
+	if (stmt)
+		SC_apply_query_timeout(stmt);
+
+	/*
 	 *	In case the round trip time can be ignored, the query
 	 *	and the appended query would be issued separately.
 	 *	Otherwise a multiple command query would be issued.
@@ -2280,7 +2332,13 @@ CC_send_query_append(ConnectionClass *self, const char *query, QueryInfo *qi, UD
 					  && self->connInfo.rollback_on_error != 0);
 	if (!query_rollback && consider_rollback && !end_with_commit)
 	{
-		if (stmt)
+		/*
+		 * The row reloads of ProcessRollback() run for statements that are
+		 * not in an API call. Such a statement must not take the rollback
+		 * point: SetStatementSvp() locks the connection for it, and only
+		 * the end of a call on that statement releases the lock.
+		 */
+		if (stmt && !self->rollback_in_progress)
 		{
 			StatementClass	*astmt = SC_get_ancestor(stmt);
 			unsigned int svpopt = 0;
@@ -3987,7 +4045,10 @@ DLL_DECLARE void PgDtc_set_async(void *self, void *async)
 	if (!conn)	return;
 	CONNLOCK_ACQUIRE(conn);
 	if (NULL != async)
+	{
 		CC_set_autocommit(conn, FALSE);
+		CC_no_dtc_rolled_back(conn);
+	}
 	else
 		SYNC_AUTOCOMMIT(conn);
 	conn->asdum = async;
@@ -4066,6 +4127,9 @@ DLL_DECLARE int PgDtc_get_property(void *self, int property)
 		case prepareRequested:
 			ret = CC_is_dtc_prepareRequested(conn);
 			break;
+		case rolledBack:
+			ret = CC_is_dtc_rolled_back(conn);
+			break;
 	}
 	CONNLOCK_RELEASE(conn);
 	return ret;
@@ -4123,6 +4187,7 @@ PgDtc_two_phase_operation(void *self, int operation, const char *gxid)
 	ConnectionClass *conn = (ConnectionClass *) self;
 	QResultClass	*qres;
 	BOOL	ret = TRUE;
+	BOOL	was_in_trans = CC_is_in_trans(conn);
 	char		cmd[512];
 
 	switch (operation)
@@ -4141,6 +4206,20 @@ PgDtc_two_phase_operation(void *self, int operation, const char *gxid)
 	qres = CC_send_query(conn, cmd, NULL, 0, NULL);
 	if (!QR_command_maybe_successful(qres))
 		ret = FALSE;
+	/*
+	 * PREPARE TRANSACTION of a transaction that had already failed
+	 * succeeds with the tag ROLLBACK, as COMMIT does: the work is gone.
+	 * The server sends the same tag when no transaction was open, and an
+	 * enlisted session that ran no statements keeps its yes vote.
+	 */
+	else if (PREPARE_TRANSACTION == operation && was_in_trans &&
+			 QR_command_rolled_back(qres))
+	{
+		CC_set_error(conn, CONN_EXEC_ERROR,
+					 "The transaction had failed and was rolled back "
+					 "instead of prepared", __FUNCTION__);
+		ret = FALSE;
+	}
 	QR_Destructor(qres);
 	return ret;
 }

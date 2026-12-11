@@ -1,0 +1,15 @@
+connected
+OK: DROP TABLE IF EXISTS bulk_error_autocommit_tab
+OK: CREATE TABLE bulk_error_autocommit_tab (id int4 PRIMARY KEY)
+OK: INSERT INTO bulk_error_autocommit_tab VALUES (1)
+SQLBulkOperations(SQL_UPDATE_BY_BOOKMARK) returned -1
+HY092=bookmark isn't specified
+SQL_ATTR_AUTOCOMMIT is on
+OK: INSERT INTO bulk_error_autocommit_tab VALUES (2)
+disconnecting
+connected
+Result set:
+1
+2
+OK: DROP TABLE bulk_error_autocommit_tab
+disconnecting

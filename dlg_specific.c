@@ -240,6 +240,7 @@ makeKeepaliveConnectString(char *target, int buflen, const ConnInfo *ci, BOOL ab
 	return target;
 }
 
+#define ATTRIBUTE_DELIMITER ';'
 #define OPENING_BRACKET '{'
 #define CLOSING_BRACKET '}'
 
@@ -327,6 +328,40 @@ makeBracketConnectString(BOOL in_str, char **target, pgNAME item, const char *op
 	return buf;
 }
 
+/*
+ * Room for a value of the item enclosed with braces, even if every byte of
+ * it is a closing bracket to double.
+ */
+#define	BRACKETED_SIZE(item)	(2 * sizeof(item) + 2)
+
+/*
+ * Return the value as it has to follow "keyword=" in a connection string.
+ * That is the value itself unless it contains the attribute delimiter or
+ * starts with an opening bracket. Such a value would be split into further
+ * keywords, or be taken for an enclosed one, when the string is parsed
+ * again, so it's enclosed with braces in buf, the closing brackets doubled.
+ * copyConnAttributes() removes the braces. The value isn't always what a
+ * connection string set: the user name can be the one libpq reports, and
+ * any of the values can come from the DSN.
+ */
+static const char *
+makeBracketValue(const char *value, char *buf, size_t buflen, int ccsc)
+{
+	char	*optr = buf;
+
+	if (OPENING_BRACKET != value[0] &&
+	    NULL == strchr(value, ATTRIBUTE_DELIMITER))
+		return value;
+	if (double_closing_brackets(NULL, value, ccsc) + 3 > buflen)
+		return NULL_STRING;
+	*(optr++) = OPENING_BRACKET;
+	optr += double_closing_brackets(optr, value, ccsc);
+	*(optr++) = CLOSING_BRACKET;
+	*optr = '\0';
+
+	return buf;
+}
+
 #ifdef	_HANDLE_ENLIST_IN_DTC_
 char *
 makeXaOptConnectString(char *target, int buflen, const ConnInfo *ci, BOOL abbrev)
@@ -353,6 +388,12 @@ makeConnectString(char *connect_string, size_t bufsize, const ConnInfo *ci, UWOR
 {
 	char		got_dsn = (ci->dsn[0] != '\0');
 	char		encoded_item[LARGE_REGISTRY_LEN];
+	char		database[BRACKETED_SIZE(ci->database)];
+	char		server[BRACKETED_SIZE(ci->server)];
+	char		port[BRACKETED_SIZE(ci->port)];
+	char		username[BRACKETED_SIZE(ci->username)];
+	char		prefixes[BRACKETED_SIZE(ci->drivers.extra_systable_prefixes)];
+	const char	*prefixesStr;
 	char		*connsetStr = NULL;
 	char		*pqoptStr = NULL;
 	char		keepaliveStr[64];
@@ -385,10 +426,10 @@ MYLOG(DETAIL_LOG_LEVEL, "force_abbrev=%d abbrev=%d\n", ci->force_abbrev_connstr,
 	olen = snprintf(connect_string, nlen, "%s=%s;DATABASE=%s;SERVER=%s;PORT=%s;UID=%s;PWD=%s",
 			got_dsn ? "DSN" : "DRIVER",
 			got_dsn ? ci->dsn : ci->drivername,
-			ci->database,
-			ci->server,
-			ci->port,
-			ci->username,
+			makeBracketValue(ci->database, database, sizeof(database), ccsc),
+			makeBracketValue(ci->server, server, sizeof(server), ccsc),
+			makeBracketValue(ci->port, port, sizeof(port), ccsc),
+			makeBracketValue(ci->username, username, sizeof(username), ccsc),
 			encoded_item);
 	if (olen < 0 || olen >= nlen)
 	{
@@ -397,6 +438,8 @@ MYLOG(DETAIL_LOG_LEVEL, "force_abbrev=%d abbrev=%d\n", ci->force_abbrev_connstr,
 	}
 
 	/* extra info */
+	prefixesStr = makeBracketValue(ci->drivers.extra_systable_prefixes,
+								   prefixes, sizeof(prefixes), ccsc);
 	hlen = strlen(connect_string);
 	nlen = bufsize - hlen;
 MYLOG(DETAIL_LOG_LEVEL, "hlen=" FORMAT_SSIZE_T "\n", hlen);
@@ -463,7 +506,7 @@ MYLOG(DETAIL_LOG_LEVEL, "hlen=" FORMAT_SSIZE_T "\n", hlen);
 			,ci->drivers.unknowns_as_longvarchar
 			,ci->drivers.bools_as_char
 			,ci->drivers.parse
-			,ci->drivers.extra_systable_prefixes
+			,prefixesStr
 			,ci->lf_conversion
 			,ci->allow_keyset
 			,ci->true_is_minus1
@@ -565,7 +608,7 @@ MYLOG(DETAIL_LOG_LEVEL, "hlen=" FORMAT_SSIZE_T "\n", hlen);
 				ci->drivers.max_varchar_size,
 				ci->drivers.max_longvarchar_size,
 				ci->int8_as,
-				ci->drivers.extra_systable_prefixes,
+				prefixesStr,
 				makeBracketConnectString(ci->pqopt_in_str, &pqoptStr, ci->pqopt, ABBR_PQOPT, ccsc),
 				makeKeepaliveConnectString(keepaliveStr, sizeof(keepaliveStr), ci, TRUE),
 				ci->numeric_as,
@@ -734,6 +777,30 @@ is_known_conn_keyword(const char *keyword, size_t keylen)
 	return FALSE;
 }
 
+/*
+ *	Copy the input value to a fixed-size item. If it is enclosed by
+ *	braces({}), the braces are removed and each doubled '}' inside them
+ *	becomes a single '}'. This undoes makeBracketValue(), which encloses
+ *	a value that contains a ';' or starts with a '{'.
+ *	Unlike decode_or_remove_braces() this never percent-decodes. The
+ *	items it's used for are taken as they are, and decoding them would
+ *	change the names which contain a '%' or a '+'.
+ */
+static void
+copy_or_remove_braces(char *out, size_t outsize, const char *in)
+{
+	if (OPENING_BRACKET == in[0] &&
+	    CLOSING_BRACKET == in[strlen(in) - 1])
+	{
+		pgNAME	name = decode_or_remove_braces(in);
+
+		strncpy_null(out, SAFE_NAME(name), outsize);
+		NULL_THE_NAME(name);
+	}
+	else
+		strncpy_null(out, in, outsize);
+}
+
 BOOL
 copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 {
@@ -746,11 +813,11 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 	else if (stricmp(attribute, INI_KDESC) == 0)
 		STRCPY_FIXED(ci->desc, value);
 	else if (stricmp(attribute, INI_DATABASE) == 0 || stricmp(attribute, ABBR_DATABASE) == 0)
-		STRCPY_FIXED(ci->database, value);
+		copy_or_remove_braces(ci->database, sizeof(ci->database), value);
 	else if (stricmp(attribute, INI_SERVER) == 0 || stricmp(attribute, SPEC_SERVER) == 0)
-		STRCPY_FIXED(ci->server, value);
+		copy_or_remove_braces(ci->server, sizeof(ci->server), value);
 	else if (stricmp(attribute, INI_USERNAME) == 0 || stricmp(attribute, INI_UID) == 0)
-		STRCPY_FIXED(ci->username, value);
+		copy_or_remove_braces(ci->username, sizeof(ci->username), value);
 	else if (stricmp(attribute, INI_PASSWORD) == 0 || stricmp(attribute, "pwd") == 0)
 	{
 		NULL_THE_NAME(ci->password);
@@ -762,7 +829,7 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 #endif
 	}
 	else if (stricmp(attribute, INI_PORT) == 0)
-		STRCPY_FIXED(ci->port, value);
+		copy_or_remove_braces(ci->port, sizeof(ci->port), value);
 	else if (stricmp(attribute, INI_READONLY) == 0 || stricmp(attribute, ABBR_READONLY) == 0)
 		STRCPY_FIXED(ci->onlyread, value);
 	else if (stricmp(attribute, INI_PROTOCOL) == 0 || stricmp(attribute, ABBR_PROTOCOL) == 0)
@@ -960,7 +1027,9 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 	else if (stricmp(attribute, INI_BOOLSASCHAR) == 0 || stricmp(attribute, ABBR_BOOLSASCHAR) == 0)
 		ci->drivers.bools_as_char = pg_atoi(value);
 	else if (stricmp(attribute, INI_EXTRASYSTABLEPREFIXES) == 0 || stricmp(attribute, ABBR_EXTRASYSTABLEPREFIXES) == 0)
-		STRCPY_FIXED(ci->drivers.extra_systable_prefixes, value);
+		copy_or_remove_braces(ci->drivers.extra_systable_prefixes,
+							  sizeof(ci->drivers.extra_systable_prefixes),
+							  value);
 	else if (stricmp(attribute, INI_FETCHREFCURSORS) == 0 || stricmp(attribute, ABBR_FETCHREFCURSORS) == 0)
 		ci->fetch_refcursors = pg_atoi(value);
 	else

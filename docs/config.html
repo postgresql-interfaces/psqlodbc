@@ -137,8 +137,10 @@ an INSERT that ends with a single VALUES tuple, they become one INSERT
 carrying one tuple per row, which the server parses and plans once for the
 whole chunk. A trigger declared FOR EACH STATEMENT then fires once per
 chunk rather than once per row, and SQLRowCount reports the rows of the
-last chunk. Any other statement, including an INSERT with an ON CONFLICT
-or RETURNING clause, goes as one statement per row.
+last chunk. Any other statement goes as one statement per row. This
+includes an INSERT with an ON CONFLICT or RETURNING clause, an INSERT whose
+VALUES tuple is under WITH or is an operand of UNION, INTERSECT or EXCEPT,
+and a text of more than one statement.
 <br />&nbsp;</li>
 </ul>
 

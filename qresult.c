@@ -907,6 +907,20 @@ QR_close(QResultClass *self)
 		{
 			if (QR_is_withhold(self))
 				CC_mark_a_object_to_discard(conn, 'p', QR_get_cursor(self));
+			/*
+			 * In autocommit mode the transaction is the driver's own, and
+			 * the application cannot end it, so the close of the last
+			 * cursor must end it, as in the other branch. Otherwise every
+			 * later query fails with 25P02. The cursor's name must be gone
+			 * before CC_on_abort() walks the cursors of the connection.
+			 */
+			if (CC_does_autocommit(conn) &&
+				CC_cursor_count(conn) <= 1)
+			{
+				MYLOG(0, "End failed transaction on conn=%p\n", conn);
+				QR_on_close_cursor(self);
+				CC_abort(conn);
+			}
 		}
 		else
 		{
@@ -1443,7 +1457,8 @@ MYLOG(DETAIL_LOG_LEVEL, "reached_eof_now=%d\n", reached_eof_now);
 					{
 						offset = 0;
 						QR_set_rowstart_in_cache(self, offset);
-						QR_set_next_in_cache(self, offset);
+						/* the row at offset is returned by this call */
+						QR_set_next_in_cache(self, offset + 1);
 					}
 				}
 				else

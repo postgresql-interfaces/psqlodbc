@@ -1,0 +1,8 @@
+connected
+SQLNumResultCols: another thread used the connection
+SQLNumResultCols: the transaction is usable
+SQLGetDescField: another thread used the connection
+SQLGetDescField: the transaction is usable
+SQLGetDescRec: another thread used the connection
+SQLGetDescRec: the transaction is usable
+disconnecting
