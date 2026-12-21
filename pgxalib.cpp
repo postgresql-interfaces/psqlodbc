@@ -155,8 +155,12 @@ HDBC	XAConnection::ActivateConnection(void)
 	if (!SQL_SUCCEEDED(ret))
 		return NULL;
 
+	/*
+	 * No output string is wanted. Its length must be 0, not a negative
+	 * value: the driver refuses a negative length with HY090.
+	 */
 	ret = SQLDriverConnect(xaconn, NULL,
-		 (SQLCHAR *) dsnstr.c_str(), SQL_NTS, NULL, SQL_NULL_DATA, NULL, SQL_DRIVER_COMPLETE);
+		 (SQLCHAR *) dsnstr.c_str(), SQL_NTS, NULL, 0, NULL, SQL_DRIVER_COMPLETE);
 	if (SQL_SUCCEEDED(ret))
 		return xaconn;
 	SQLCHAR	sqlstate[8], errmsg[256];
