@@ -453,22 +453,56 @@ is_sensitive_conninfo_keyword(const char *keyword, size_t len)
 /*
  * Copy the libpq connection string from p to end to o, with the value of
  * every secret keyword replaced by REDACTED_CONNINFO_VALUE, and return the
- * end of the copy. The values follow libpq's rules: a keyword, optional
- * white space, '=', optional white space, and a value that ends at white
- * space or, when it starts with a single quote, at the next unescaped one.
- * A backslash escapes the next character in both kinds of value. What
- * doesn't parse as that is masked from there to end, since libpq can
- * read part of it as a value.
+ * end of the copy. The string is read by libpq's rules: a keyword,
+ * optional white space, '=', optional white space, and a value. A value
+ * that starts with a single quote ends at the next unescaped single
+ * quote. Any other value ends at white space. A backslash escapes the
+ * next character in both kinds of value.
  *
- * A masked value takes the same room whatever its length, so the log does
- * not show how long the secret is. o needs room for every masked value.
+ * Two kinds of text are masked up to end. The first is the text after a
+ * keyword that is followed by a character other than '=': libpq can read
+ * part of it as a value. The second starts at a keyword with a character
+ * other than a letter, a digit or '_' in it. libpq refuses the string for
+ * such a keyword, and the keyword may be a secret one with a character in
+ * front of it, as in "{password".
+ *
+ * libpq reads a string that starts with "postgresql://" or "postgres://" as
+ * a connection URI instead. A URI can hold a password before its '@' and
+ * any keyword, percent-encoded, in its query, so it is masked whole after
+ * that prefix. The prefix is also matched after white space and in any
+ * letter case. libpq does not accept such a string as a URI, but it is
+ * masked in the same way.
+ *
+ * Every masked value is replaced by the same text, so the log does not
+ * show how long the secret is. That text can be longer than the value, so
+ * o needs room for it at every value, see masked_size().
  */
 static char *
 mask_conninfo_secrets(const char *p, const char *end, char *o)
 {
+	static const char *const uri_prefixes[] = {
+		"postgresql://", "postgres://"
+	};
+	const char *uri = p;
+	size_t		i;
+
+	while (uri < end && isspace((unsigned char) *uri))
+		uri++;
+	for (i = 0; i < sizeof(uri_prefixes) / sizeof(uri_prefixes[0]); i++)
+	{
+		size_t	prefixlen = strlen(uri_prefixes[i]);
+
+		if ((size_t) (end - uri) >= prefixlen &&
+			strnicmp(uri, uri_prefixes[i], prefixlen) == 0)
+		{
+			o = copy_bytes(o, p, uri + prefixlen - p);
+			return copy_bytes(o, REDACTED_CONNINFO_VALUE,
+							  strlen(REDACTED_CONNINFO_VALUE));
+		}
+	}
 	while (p < end)
 	{
-		const char *start = p, *keyword, *value;
+		const char *start = p, *keyword, *value, *k;
 		size_t		keylen;
 		BOOL		secret;
 
@@ -489,6 +523,19 @@ mask_conninfo_secrets(const char *p, const char *end, char *o)
 		if ('=' != *p)
 		{
 			o = copy_bytes(o, start, p - start);
+			return copy_bytes(o, REDACTED_CONNINFO_VALUE,
+							  strlen(REDACTED_CONNINFO_VALUE));
+		}
+		for (k = keyword; k < keyword + keylen; k++)
+		{
+			/* ASCII only: isalnum() accepts more bytes in some locales */
+			if (!(('a' <= *k && *k <= 'z') || ('A' <= *k && *k <= 'Z') ||
+				  ('0' <= *k && *k <= '9') || '_' == *k))
+				break;
+		}
+		if (0 == keylen || k < keyword + keylen)
+		{
+			o = copy_bytes(o, start, keyword - start);
 			return copy_bytes(o, REDACTED_CONNINFO_VALUE,
 							  strlen(REDACTED_CONNINFO_VALUE));
 		}
@@ -565,6 +612,31 @@ attribute_value_end(char *value)
 	return p;
 }
 
+/*
+ * Return TRUE when the braced value at value might not end at end, the
+ * place attribute_value_end() found for it. There are three cases. A '}'
+ * does not close the value. A character other than ';' follows the
+ * closing '}'. dconn_get_attributes() refuses a string of either kind,
+ * but only after the string has been logged. In the third case a '}' in
+ * the value follows a byte with the high bit set. That byte and the '}'
+ * can be one multibyte character (in SJIS, BIG5, GBK and others), and the
+ * encoding is not known here.
+ */
+static BOOL
+braced_end_unsure(const char *value, const char *end)
+{
+	const char *p;
+
+	if ('}' != *end || ('\0' != end[1] && ';' != end[1]))
+		return TRUE;
+	for (p = value + 1; p <= end; p++)
+	{
+		if ('}' == *p && (UCHAR) p[-1] >= 0x80)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* Does a connection string keyword look like it names a password? */
 static BOOL
 keyword_names_secret(const char *keyword, size_t keylen)
@@ -589,11 +661,14 @@ keyword_names_secret(const char *keyword, size_t keylen)
  * database credentials. The string is read by the driver's rules for
  * attributes: "keyword=value" pairs separated by ';', where a value that
  * starts with '{' runs to its closing '}' and "}}" stands for one '}'.
- * The whole value of PWD, Password, of any keyword that looks like one
- * (Passwd, sslpassword, ...) and of any keyword the driver does not
- * recognise is replaced by REDACTED_CONNINFO_VALUE, braces included, and so
- * are the secrets libpq reads in the value of pqopt (see
- * mask_conninfo_secrets()).
+ *
+ * REDACTED_CONNINFO_VALUE replaces the whole value, braces included, of
+ * any keyword with "pwd" or "pass" in it (PWD, Password, Passwd,
+ * sslpassword, ...) and of any keyword the driver does not recognise. It
+ * also replaces the secrets libpq reads in the value of pqopt (see
+ * mask_conninfo_secrets()). When braced_end_unsure() is TRUE for a braced
+ * value, of any keyword, the mask replaces that value and the rest of the
+ * string.
  *
  * The caller is responsible for free()ing the returned string.
  */
@@ -625,13 +700,16 @@ hide_password(const char *str)
 			continue;
 		}
 		keylen = p - keyword;
-		/*
-		 * The driver matches the keyword as written, blanks included, so
-		 * look it up before trimming them.
-		 */
-		known = is_known_conn_keyword(keyword, keylen);
 		value = p + 1;
 		end = attribute_value_end(value);
+		if ('{' == *value && braced_end_unsure(value, end))
+		{
+			/* a password can be anywhere in what is left */
+			o = copy_bytes(o, attr, value - attr);
+			o = copy_bytes(o, REDACTED_CONNINFO_VALUE,
+						   strlen(REDACTED_CONNINFO_VALUE));
+			break;
+		}
 		/* past the closing brace, then to the next attribute */
 		next = end;
 		if ('}' == *next)
@@ -640,7 +718,10 @@ hide_password(const char *str)
 			next++;
 		if (*next)
 			next++;
-		/* " PWD" and "PWD " aren't keywords, but can hold the password */
+		/*
+		 * The driver ignores the blanks around a keyword, see
+		 * dconn_get_attributes(), so look it up without them.
+		 */
 		while (keylen > 0 && isspace((UCHAR) *keyword))
 		{
 			keyword++;
@@ -648,6 +729,7 @@ hide_password(const char *str)
 		}
 		while (keylen > 0 && isspace((UCHAR) keyword[keylen - 1]))
 			keylen--;
+		known = is_known_conn_keyword(keyword, keylen);
 		if (keyword_names_secret(keyword, keylen))
 		{
 			o = copy_bytes(o, attr, value - attr);
@@ -667,6 +749,15 @@ hide_password(const char *str)
 				*o++ = '{';
 				o = mask_conninfo_secrets(value + 1, end, o);
 			}
+			/*
+			 * Without braces the driver decodes '+' and "%XX" before
+			 * libpq reads the value, so what libpq reads is not what is
+			 * written here. Such a value is masked whole.
+			 */
+			else if (memchr(value, '+', end - value) ||
+					 memchr(value, '%', end - value))
+				o = copy_bytes(o, REDACTED_CONNINFO_VALUE,
+							   strlen(REDACTED_CONNINFO_VALUE));
 			else
 				o = mask_conninfo_secrets(value, end, o);
 			o = copy_bytes(o, end, next - end);
@@ -693,8 +784,10 @@ hide_password(const char *str)
 }
 
 /*
- * Return a malloc'd copy of the value of a pqopt attribute, braced or not,
- * with the secrets libpq reads in it masked (see mask_conninfo_secrets()).
+ * Return a malloc'd copy of a libpq connection string with the secrets
+ * libpq reads in it masked (see mask_conninfo_secrets()). For pqopt this is
+ * the value the driver hands to libpq, without its braces or
+ * percent-encoding, and not the text of the attribute.
  *
  * The caller is responsible for free()ing the returned string.
  */
@@ -710,17 +803,7 @@ hide_conninfo_secrets(const char *value)
 	outstr = malloc(masked_size(len));
 	if (!outstr)
 		return NULL;
-	o = outstr;
-	if ('{' == value[0])
-	{
-		const char *end = attribute_value_end((char *) value);
-
-		*o++ = '{';
-		o = mask_conninfo_secrets(value + 1, end, o);
-		o = copy_bytes(o, end, strlen(end));
-	}
-	else
-		o = mask_conninfo_secrets(value, value + len, o);
+	o = mask_conninfo_secrets(value, value + len, outstr);
 	*o = '\0';
 	return outstr;
 }

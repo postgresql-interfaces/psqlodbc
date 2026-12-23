@@ -1,0 +1,24 @@
+connected
+executed again: failed, SQLSTATE=07006, bytes after the buffer: untouched
+executed again and described again: failed, SQLSTATE=07006, bytes after the buffer: untouched
+bound before described, executed again: failed, SQLSTATE=07006, bytes after the buffer: untouched
+next result: failed, SQLSTATE=07006, bytes after the buffer: untouched
+next result of type text: succeeded, bytes after the buffer: untouched
+bound again for a float8 query: succeeded, bytes after the buffer: untouched
+value 2.5
+SQLGetData with BufferLength 4: failed, SQLSTATE=07006, bytes after the buffer: untouched
+fetch by bookmark: failed, SQLSTATE=07006, bytes after the buffer: untouched
+array with the array's length as BufferLength: failed, SQLSTATE=07006, bytes after the buffer: untouched
+bound with SQLSetDescRec, executed again: failed, SQLSTATE=07006, bytes after the buffer: untouched
+fetch by bookmark, never described: failed, SQLSTATE=07006, bytes after the buffer: untouched
+SQLGetData with BufferLength 0, executed again: failed, SQLSTATE=07006, bytes after the buffer: untouched
+SQLGetData with BufferLength 0, label asked: failed, SQLSTATE=07006, bytes after the buffer: untouched
+SQLGetData with BufferLength 0, prepared again: failed, SQLSTATE=07006, bytes after the buffer: untouched
+SQLGetData with BufferLength 0, described again: succeeded, bytes after the buffer: untouched
+value 4702111234491826754
+SQLGetData with BufferLength 0, next result of an array: failed, SQLSTATE=07006, bytes after the buffer: untouched
+SQLGetData with BufferLength 0, name described: failed, SQLSTATE=07006, bytes after the buffer: untouched
+SQLGetData with BufferLength 0, after SQL_NO_DATA: failed, SQLSTATE=07006, bytes after the buffer: untouched
+SQLGetData of a batch executed again: succeeded, bytes after the buffer: untouched
+value 1
+disconnecting

@@ -373,6 +373,69 @@ jobs:
         installer\buildInstallers.ps1
       env:
         PSQLODBC_OBJBASE: ${{ github.workspace }}\psqlodbc\winbuild\${{matrix.variant}}
+    # The two steps below prepare the runner for the msdtc test, which
+    # enlists a connection in an MSDTC transaction. The driver enlists
+    # through the XA interface of MSDTC, which is switched off on the
+    # runner. MSDTC loads the XA DLL of its own architecture from the
+    # path under its XADLL key, and the 32-bit driver cannot write that
+    # key. A two-phase commit needs prepared transactions on the server.
+    # The msdtc test checks that the connections MSDTC opens use TLS when
+    # the application's connection does, so the server needs a
+    # certificate. The step "Set up MSDTC for the msdtc test" restarts
+    # the server.
+    - name: Turn on TLS in the test server
+      shell: pwsh
+      run: |
+        $env:PGPASSWORD = 'password'
+        $data = & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -Atc "show data_directory"
+        if (-not $data) { throw "no data directory" }
+        $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+        $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+          'CN=localhost', $rsa,
+          [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+          [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $cert = $req.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(30))
+        function ConvertTo-Pem([string] $label, [byte[]] $bytes) {
+          "-----BEGIN $label-----`n" + [Convert]::ToBase64String($bytes, 'InsertLineBreaks') + "`n-----END $label-----`n"
+        }
+        [IO.File]::WriteAllText("$data\server.crt", (ConvertTo-Pem 'CERTIFICATE' $cert.RawData))
+        [IO.File]::WriteAllText("$data\server.key", (ConvertTo-Pem 'PRIVATE KEY' $rsa.ExportPkcs8PrivateKey()))
+        & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -c "ALTER SYSTEM SET ssl = on"
+        # The TLS case of the msdtc test connects as this role. The
+        # hostnossl line put in pg_hba.conf rejects the role without TLS.
+        & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -c "CREATE ROLE msdtc_tls_only LOGIN PASSWORD 'msdtc_tls_only'"
+        $hba = & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -Atc "show hba_file"
+        $lines = [IO.File]::ReadAllText($hba)
+        [IO.File]::WriteAllText($hba, "hostnossl all msdtc_tls_only all reject`n" + $lines)
+    - name: Set up MSDTC for the msdtc test
+      shell: powershell
+      run: |
+        $xadlls = Get-ChildItem "${{ github.workspace }}\psqlodbc\winbuild" -Recurse -Filter pgxalib.dll
+        $native = $xadlls | Where-Object { $_.FullName -match '(x64|arm64)_' } | Select-Object -First 1
+        if ($null -eq $native) { throw "no native pgxalib.dll found" }
+        New-Item -Path HKLM:\SOFTWARE\Microsoft\MSDTC\XADLL -Force | Out-Null
+        Set-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\MSDTC\XADLL -Name pgxalib.dll -Value $native.FullName
+        Get-ItemProperty HKLM:\SOFTWARE\Microsoft\MSDTC\XADLL | Format-List pgxalib.dll
+        # The 64-bit MSDTC connects with the 64-bit driver, even during
+        # the 32-bit tests. regress.ps1 runs the 32-bit tests first and
+        # registers the 64-bit driver only after them, so register the
+        # 64-bit driver here.
+        $setup = Get-ChildItem "${{ github.workspace }}\psqlodbc\winbuild" -Recurse -Filter psqlsetup.dll | Where-Object { $_.FullName -match 'x64_Unicode_' } | Select-Object -First 1
+        if ($null -ne $setup) {
+          $key = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\postgres_devw'
+          if (-not (Test-Path $key)) { New-Item -Path $key | Out-Null }
+          Set-ItemProperty -Path $key -Name Driver -Value $setup.FullName
+          Set-ItemProperty -Path $key -Name Setup -Value $setup.FullName
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers' -Name postgres_devw -Value 'Installed'
+        }
+        Set-DtcNetworkSetting -DtcName Local -XATransactionsEnabled $true -Confirm:$false
+        Restart-Service MSDTC
+        Get-DtcNetworkSetting -DtcName Local | Format-List XATransactionsEnabled
+        $env:PGPASSWORD = 'password'
+        & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -c "ALTER SYSTEM SET max_prepared_transactions = 10"
+        Restart-Service postgresql-ci
+        & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -Atc "show max_prepared_transactions"
+        & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -Atc "show ssl"
     - name: Test psqlodbc ${{matrix.variant}}
       shell: powershell
       working-directory: psqlodbc
@@ -772,6 +835,67 @@ jobs:
         installer\buildInstallers.ps1 -cpu arm64
       env:
         PSQLODBC_OBJBASE: ${{ github.workspace }}\psqlodbc\winbuild\${{matrix.variant}}
+    # The two steps below prepare the runner for the msdtc test, which
+    # enlists a connection in an MSDTC transaction. The driver enlists
+    # through the XA interface of MSDTC, which is switched off on the
+    # runner. MSDTC loads the XA DLL of its own architecture from the
+    # path under its XADLL key, and the 32-bit driver cannot write that
+    # key. A two-phase commit needs prepared transactions on the server.
+    # The msdtc test checks that the connections MSDTC opens use TLS when
+    # the application's connection does, so the server needs a
+    # certificate. The step "Set up MSDTC for the msdtc test" restarts
+    # the server.
+    - name: Turn on TLS in the test server
+      shell: pwsh
+      run: |
+        $env:PGPASSWORD = 'password'
+        $data = & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -Atc "show data_directory"
+        if (-not $data) { throw "no data directory" }
+        $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+        $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+          'CN=localhost', $rsa,
+          [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+          [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $cert = $req.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(30))
+        function ConvertTo-Pem([string] $label, [byte[]] $bytes) {
+          "-----BEGIN $label-----`n" + [Convert]::ToBase64String($bytes, 'InsertLineBreaks') + "`n-----END $label-----`n"
+        }
+        [IO.File]::WriteAllText("$data\server.crt", (ConvertTo-Pem 'CERTIFICATE' $cert.RawData))
+        [IO.File]::WriteAllText("$data\server.key", (ConvertTo-Pem 'PRIVATE KEY' $rsa.ExportPkcs8PrivateKey()))
+        & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -c "ALTER SYSTEM SET ssl = on"
+        # The TLS case of the msdtc test connects as this role. The
+        # hostnossl line put in pg_hba.conf rejects the role without TLS.
+        & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -c "CREATE ROLE msdtc_tls_only LOGIN PASSWORD 'msdtc_tls_only'"
+        $hba = & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -Atc "show hba_file"
+        $lines = [IO.File]::ReadAllText($hba)
+        [IO.File]::WriteAllText($hba, "hostnossl all msdtc_tls_only all reject`n" + $lines)
+    - name: Set up MSDTC for the msdtc test
+      shell: powershell
+      run: |
+        $xadlls = Get-ChildItem "${{ github.workspace }}\psqlodbc\winbuild" -Recurse -Filter pgxalib.dll
+        $native = $xadlls | Where-Object { $_.FullName -match '(x64|arm64)_' } | Select-Object -First 1
+        if ($null -eq $native) { throw "no native pgxalib.dll found" }
+        New-Item -Path HKLM:\SOFTWARE\Microsoft\MSDTC\XADLL -Force | Out-Null
+        Set-ItemProperty -Path HKLM:\SOFTWARE\Microsoft\MSDTC\XADLL -Name pgxalib.dll -Value $native.FullName
+        Get-ItemProperty HKLM:\SOFTWARE\Microsoft\MSDTC\XADLL | Format-List pgxalib.dll
+        # The 64-bit MSDTC connects with the 64-bit driver, even for the
+        # 32-bit tests, which run before the 64-bit driver is registered.
+        $setup = Get-ChildItem "${{ github.workspace }}\psqlodbc\winbuild" -Recurse -Filter psqlsetup.dll | Where-Object { $_.FullName -match 'x64_Unicode_' } | Select-Object -First 1
+        if ($null -ne $setup) {
+          $key = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\postgres_devw'
+          if (-not (Test-Path $key)) { New-Item -Path $key | Out-Null }
+          Set-ItemProperty -Path $key -Name Driver -Value $setup.FullName
+          Set-ItemProperty -Path $key -Name Setup -Value $setup.FullName
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers' -Name postgres_devw -Value 'Installed'
+        }
+        Set-DtcNetworkSetting -DtcName Local -XATransactionsEnabled $true -Confirm:$false
+        Restart-Service MSDTC
+        Get-DtcNetworkSetting -DtcName Local | Format-List XATransactionsEnabled
+        $env:PGPASSWORD = 'password'
+        & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -c "ALTER SYSTEM SET max_prepared_transactions = 10"
+        Restart-Service postgresql-ci
+        & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -Atc "show max_prepared_transactions"
+        & C:\pgsql-ci\bin\psql.exe -h localhost -U postgres -d postgres -Atc "show ssl"
     - name: Test psqlodbc ${{matrix.variant}}
       shell: powershell
       working-directory: psqlodbc

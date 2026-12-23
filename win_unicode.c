@@ -742,18 +742,27 @@ MYLOG(0, " ocount=" FORMAT_ULEN "\n", ocount);
 #define	SURROG1_BYTE	0xd8
 #define	SURROG2_BYTE	0xdc
 
+/*
+ * The counts are SQLLEN and SQLULEN, as in utf8_to_ucs2_lf(): with lfconv
+ * a value of 2^30 line feeds converts to 2^31 SQLWCHARs, more than an int
+ * holds.
+ */
 static
-int ucs4_to_ucs2_lf(const unsigned int *ucs4str, SQLLEN ilen, SQLWCHAR *ucs2str, int bufcount, BOOL lfconv)
+SQLULEN ucs4_to_ucs2_lf(const unsigned int *ucs4str, SQLLEN ilen,
+						SQLWCHAR *ucs2str, SQLULEN bufcount, BOOL lfconv)
 {
-	int outlen = 0, i;
+	SQLULEN		outlen = 0;
+	SQLLEN		i;
 	UCHAR		*ucdt;
 	SQLWCHAR	*sqlwdt, dmy_wchar;
 	UCHAR * const udt = (UCHAR *) &dmy_wchar;
 	unsigned int	uintdt;
 
-MYLOG(0, " ilen=" FORMAT_LEN " bufcount=%d\n", ilen, bufcount);
+MYLOG(0, " ilen=" FORMAT_LEN " bufcount=" FORMAT_ULEN "\n", ilen, bufcount);
 	if (ilen < 0)
 		ilen = ucs4strlen(ucs4str);
+	if (!ucs2str)	/* only the length is wanted */
+		bufcount = 0;
 	for (i = 0; i < ilen && (uintdt = ucs4str[i]); i++)
 	{
 		sqlwdt = (SQLWCHAR *)&uintdt;
@@ -796,6 +805,14 @@ MYLOG(0, " ilen=" FORMAT_LEN " bufcount=%d\n", ilen, bufcount);
 	}
 	if (outlen < bufcount)
 		ucs2str[outlen] = 0;
+	else
+	{
+		/*
+		 * The output strings of the API are read up to their terminator,
+		 * so a string that fills the buffer must end with one.
+		 */
+		ucs2_terminate_output(ucs2str, bufcount, outlen);
+	}
 
 	return outlen;
 }
@@ -951,7 +968,15 @@ MYLOG(0, " wstr=%p buflen=%d\n", wstr, buflen);
 #else
 	if (0 == buflen)
 		outmsg = NULL;
-	outlen = wcstombs(outmsg, wstr, buflen);
+	{
+		size_t	mbcount = wcstombs(outmsg, wstr, buflen);
+
+		/*
+		 * (size_t) -1 is an error. A length of INT_MAX or more is refused
+		 * too: a caller passes the length + 1 back as the int buflen.
+		 */
+		outlen = (mbcount >= INT_MAX) ? -1 : (int) mbcount;
+	}
 #endif /* WIN32 */
 	if (outmsg && outlen >= buflen)
 	{
@@ -974,7 +999,7 @@ static	mbstate_t	initial_state;
 static
 SQLLEN	mbstoc16_lf(char16_t *c16dt, const char *c8dt, size_t n, BOOL lf_conv)
 {
-	int			i;
+	SQLLEN		i;	/* the count may exceed INT_MAX */
 	size_t		brtn;
 	const char	*cdt;
 	mbstate_t	mbst = initial_state;
@@ -1010,7 +1035,7 @@ MYLOG(0, " c16dt=%p size=" FORMAT_SIZE_T "\n", c16dt, n);
 static
 SQLLEN	c16tombs(char *c8dt, const char16_t *c16dt, size_t n)
 {
-	int		i;
+	SQLLEN	i;	/* the string may be longer than INT_MAX */
 	SQLLEN	result = 0;
 	size_t	brtn;
 	char	*cdt, c4byte[4];
@@ -1073,12 +1098,17 @@ SQLLEN bindpara_msg_to_utf8(const char *ldt, char **wcsbuf, SQLLEN used)
 	char	*utf8 = NULL, *ldt_nts, *alloc_nts = NULL, ntsbuf[128];
 	int		count;
 
+	/* count + 1 must fit in an int: refuse a value that is too long */
 	if (SQL_NTS == used)
 	{
-		count = strlen(ldt);
+		size_t	len = strlen(ldt);
+
+		if (len >= INT_MAX)
+			return -1;
+		count = (int) len;
 		ldt_nts = (char *) ldt;
 	}
-	else if (used < 0)
+	else if (used < 0 || used >= INT_MAX)
 	{
 		return -1;
 	}
@@ -1104,7 +1134,9 @@ SQLLEN bindpara_msg_to_utf8(const char *ldt, char **wcsbuf, SQLLEN used)
 	{
 		wchar_t	*wcsdt = (wchar_t *) malloc((count + 1) * sizeof(wchar_t));
 
-		if ((l = msgtowstr(ldt_nts, (wchar_t *) wcsdt, count + 1)) >= 0)
+		if (NULL == wcsdt)
+			l = -1;
+		else if ((l = msgtowstr(ldt_nts, (wchar_t *) wcsdt, count + 1)) >= 0)
 			utf8 = wcs_to_utf8(wcsdt, -1, &l, FALSE);
 		free(wcsdt);
 	}
@@ -1114,7 +1146,10 @@ SQLLEN bindpara_msg_to_utf8(const char *ldt, char **wcsbuf, SQLLEN used)
 	{
 		SQLWCHAR	*utf16 = (SQLWCHAR *) malloc((count + 1) * sizeof(SQLWCHAR));
 
-		if ((l = mbstoc16_lf((char16_t *) utf16, ldt_nts, count + 1, FALSE)) >= 0)
+		if (NULL == utf16)
+			l = -1;
+		else if ((l = mbstoc16_lf((char16_t *) utf16, ldt_nts, count + 1,
+								  FALSE)) >= 0)
 			utf8 = ucs2_to_utf8(utf16, -1, &l, FALSE);
 		free(utf16);
 	}
@@ -1134,6 +1169,7 @@ SQLLEN bindpara_msg_to_utf8(const char *ldt, char **wcsbuf, SQLLEN used)
 //	SQLBindParameter	hybrid case
 //		SQLWCHAR(UTF-16) => the current locale
 //
+#define	MAX_WCHAR_PARAM_LEN	((INT_MAX - 1) / 2)
 SQLLEN bindpara_wchar_to_msg(const SQLWCHAR *utf16, char **wcsbuf, SQLLEN used)
 {
 	SQLLEN	l = (-2);
@@ -1141,12 +1177,23 @@ SQLLEN bindpara_wchar_to_msg(const SQLWCHAR *utf16, char **wcsbuf, SQLLEN used)
 	SQLWCHAR	*utf16_nts, *alloc_nts = NULL, ntsbuf[128];
 	int		count;
 
+	/*
+	 * count is an int. Where wchar_t is SQLWCHAR, the conversion needs
+	 * 2 * count + 1 bytes and passes that size as an int too. So refuse a
+	 * value of more than MAX_WCHAR_PARAM_LEN (2^30 - 1) characters. The
+	 * server stores a value of at most 1 GB (2^30 bytes), so a value that
+	 * the server stores does not have more than 2^30 characters.
+	 */
 	if (SQL_NTS == used)
 	{
-		count = ucs2strlen(utf16);
+		SQLULEN	len = ucs2strlen(utf16);
+
+		if (len > MAX_WCHAR_PARAM_LEN)
+			return -1;
+		count = (int) len;
 		utf16_nts = (SQLWCHAR *) utf16;
 	}
-	else if (used < 0)
+	else if (used < 0 || used / WCLEN > MAX_WCHAR_PARAM_LEN)
 		return -1;
 	else
 	{
@@ -1171,27 +1218,43 @@ MYLOG(0, "\n");
 		if (sizeof(SQLWCHAR) == sizeof(wchar_t))
 		{
 			ldt = (char *) malloc(2 * count + 1);
-			l = wstrtomsg((wchar_t *) utf16_nts, ldt, 2 * count + 1);
+			if (NULL == ldt)
+				l = -1;
+			else
+				l = wstrtomsg((wchar_t *) utf16_nts, ldt, 2 * count + 1);
 		}
 		else
 		{
-			unsigned int	*utf32 = (unsigned int *) malloc((count + 1) * sizeof(unsigned int));
+			unsigned int	*utf32 = (unsigned int *)
+				malloc(((size_t) count + 1) * sizeof(unsigned int));
 
-			l = ucs2_to_ucs4(utf16_nts, -1, utf32, count + 1);
-			if ((l = wstrtomsg((wchar_t *)utf32, NULL, 0)) >= 0)
+			if (NULL == utf32)
+				l = -1;
+			else
 			{
-				ldt = (char *) malloc(l + 1);
-				l = wstrtomsg((wchar_t *)utf32, ldt, l + 1);
+				ucs2_to_ucs4(utf16_nts, -1, utf32, count + 1);
+				if ((l = wstrtomsg((wchar_t *)utf32, NULL, 0)) >= 0)
+				{
+					if (NULL == (ldt = (char *) malloc(l + 1)))
+						l = -1;
+					else
+						l = wstrtomsg((wchar_t *)utf32, ldt, l + 1);
+				}
+				free(utf32);
 			}
-			free(utf32);
 		}
 	}
 #endif /* __WCS_ISO10646__ */
 #ifdef __CHAR16_UTF_16__
 	if (use_c16)
 	{
-		ldt = (char *) malloc(4 * count + 1);
-		l = c16tombs(ldt, (const char16_t *) utf16_nts, 4 * count + 1);
+		/* in size_t: 4 * count + 1 can exceed INT_MAX */
+		size_t	ldtsize = 4 * (size_t) count + 1;
+
+		if (NULL == (ldt = (char *) malloc(ldtsize)))
+			l = -1;
+		else
+			l = c16tombs(ldt, (const char16_t *) utf16_nts, ldtsize);
 	}
 #endif /* __CHAR16_UTF_16__ */
 	if (l < 0 && NULL != ldt)

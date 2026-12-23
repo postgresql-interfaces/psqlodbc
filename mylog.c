@@ -61,11 +61,19 @@
  * (/tmp) and the file name is predictable, so another local user can create
  * the path first. O_NOFOLLOW refuses a symlink, and O_NONBLOCK keeps a FIFO
  * from blocking the open. An existing file is used only if it is a regular
- * file owned by this user with no other hard link (one could lead to any file
- * of this user's), and its mode is set to 0600, so other users cannot read
- * the query text and connection metadata in the log.
- * On Windows win_logfile_fopen() does the same with an owner-only DACL.
- * Returning NULL makes the caller fall back to the home directory.
+ * file, this user owns it and it has one hard link. With a second hard link
+ * the path can be another name for any file that this user owns, and the
+ * log would be appended to that file. The mode is set to 0600, so that
+ * other users cannot read the query text and connection metadata in the
+ * log. On Windows win_logfile_fopen() does the same with an owner-only
+ * DACL. The file stays open for all threads of the process, so it must
+ * belong to the user the process runs as. A service can switch to the user
+ * of each of its clients with seteuid(). A file created then would belong
+ * to one client and hold the log of the other clients too. So the file is
+ * not opened while the effective user differs from the real one.
+ * win_logfile_fopen() opens the file as the process instead. POSIX does not
+ * let one thread switch back to the real user for the open. Returning NULL
+ * makes the caller use the home directory instead.
  */
 static FILE *
 logfile_fopen(const char *filename)
@@ -74,11 +82,16 @@ logfile_fopen(const char *filename)
 	struct stat	st;
 	FILE	   *fp;
 	int			flags;
-	int			fd = open(filename,
-						  O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW |
-						  O_NONBLOCK,
-						  S_IRUSR | S_IWUSR);
+	int			fd;
 
+	if (getuid() != geteuid())
+	{
+		errno = EPERM;
+		return NULL;
+	}
+	fd = open(filename,
+			  O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK,
+			  S_IRUSR | S_IWUSR);
 	if (fd < 0)
 		return NULL;
 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||

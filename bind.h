@@ -27,6 +27,11 @@ struct BindInfoClass_
 					 * SQL_C_CHAR... etc) */
 	SQLSMALLINT	precision;	/* the precision for numeric or timestamp type */
 	SQLSMALLINT	scale;		/* the scale for numeric type */
+	SQLSMALLINT	described_ctype;	/* for an SQL_C_DEFAULT binding: the
+					 * C type the column is described
+					 * with. The buffer is sized for
+					 * it. 0 if not known. See
+					 * SC_set_described_ctype(). */
 	/* area for work variables */
 	char	dummy_data;		/* currently not used */
 };
@@ -38,6 +43,8 @@ typedef struct
 	struct GetBlobDataClass {
 		Int8	data_left64;	/* amount of large object data
 					   left to read before conversion */
+		Int8	data_pos64;	/* offset in the large object to
+					   read the next piece from */
 	} blob;
 	/* for non-BLOBs which hold the data in ttlbuf after conversion */
 	char	*ttlbuf;		/* to save the large result */
@@ -59,6 +66,7 @@ struct ParameterInfoClass_
 	SQLSMALLINT	CType;
 	SQLSMALLINT	precision;	/* the precision for numeric or timestamp type */
 	SQLSMALLINT	scale;		/* the scale for numeric type */
+	SQLSMALLINT	described_ctype_dummy;	/* dummy item to fit APD to ARD */
 	/* area for work variables */
 	char	data_at_exec;
 };
@@ -112,6 +120,8 @@ typedef struct
 
 void	extend_column_bindings(ARDFields *opts, int num_columns);
 void	reset_a_column_binding(ARDFields *opts, int icol);
+SQLSMALLINT	binding_described_ctype(const StatementClass *stmt,
+			SQLSMALLINT fCType, int icol);
 void	extend_parameter_bindings(APDFields *opts, int num_params);
 void	extend_iparameter_bindings(IPDFields *opts, int num_params);
 void	reset_a_parameter_binding(APDFields *opts, int ipar);

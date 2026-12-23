@@ -92,6 +92,10 @@ typedef enum
 
 /* AutoCommit functions */
 #define CC_is_in_autocommit(x)		(x->transact_status & CONN_IN_AUTOCOMMIT)
+/* the refusal of a statement while need_data_autocommit_stmt is set */
+#define NEED_DATA_AUTOCOMMIT_MSG \
+	"another statement on the connection is waiting for data in SQLSetPos " \
+	"or SQLBulkOperations"
 #define CC_does_autocommit(x) (CONN_IN_AUTOCOMMIT == ((x)->transact_status & (CONN_IN_AUTOCOMMIT | CONN_IN_MANUAL_TRANSACTION)))
 #define CC_loves_visible_trans(x) ((0 == ((x)->transact_status & CONN_IN_AUTOCOMMIT)) || (0 != ((x)->transact_status & CONN_IN_MANUAL_TRANSACTION)))
 
@@ -333,6 +337,14 @@ struct ConnectionClass_
 	char		lo_is_domain;
 	unsigned char	on_commit_in_progress;
 	unsigned char	rollback_in_progress;	/* ProcessRollback() is walking the rollback logs */
+	/*
+	 * The statement whose SQLSetPos or SQLBulkOperations has switched
+	 * autocommit off for its own transaction and returned SQL_NEED_DATA.
+	 * Until it resumes, the other statements of the application must not
+	 * execute or write: what they do would join that transaction. See
+	 * SC_execute().
+	 */
+	StatementClass	*need_data_autocommit_stmt;
 	/* for per statement rollback */
 	char		internal_svp;		/* is set? */
 	char		internal_op;		/* operation being executed as to internal savepoint */
@@ -394,6 +406,7 @@ enum {
 	,DTC_ISOLATED	= (1L << 3)
 	,DTC_PREPARE_REQUESTED	= (1L << 4)
 	,DTC_ROLLED_BACK	= (1L << 5)
+	,DTC_ABORTED	= (1L << 6)	/* aborted while enlisted */
 };
 #define	CC_set_dtc_clear(x)	((x)->gTranInfo = 0)
 #define	CC_set_dtc_enlisted(x)	((x)->gTranInfo |= (DTC_IN_PROGRESS | DTC_ENLISTED))
@@ -406,6 +419,13 @@ enum {
 #define	CC_no_dtc_prepareRequested(x)	((x)->gTranInfo &= (~DTC_PREPARE_REQUESTED))
 #define	CC_is_dtc_prepareRequested(x)	(0 != ((x)->gTranInfo & DTC_PREPARE_REQUESTED))
 #define	CC_is_dtc_executing(x)	(0 != ((x)->gTranInfo & DTC_REQUEST_EXECUTING))
+#define	CC_set_dtc_aborted(x)	((x)->gTranInfo |= DTC_ABORTED)
+#define	CC_no_dtc_aborted(x)	((x)->gTranInfo &= (~DTC_ABORTED))
+#define	CC_is_dtc_aborted(x)	(0 != ((x)->gTranInfo & DTC_ABORTED))
+/* the error for a call that is refused while CC_is_dtc_aborted() is true */
+#define	DTC_ABORTED_ERRMSG	"The distributed transaction that the " \
+	"connection is enlisted in was aborted. Unenlist the connection or " \
+	"enlist it in another transaction first."
 #define	CC_set_dtc_isolated(x)	((x)->gTranInfo |= DTC_ISOLATED)
 /*
  * DTC_ROLLED_BACK records that the session's transaction ended without a

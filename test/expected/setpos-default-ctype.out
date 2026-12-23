@@ -1,0 +1,18 @@
+connected
+described as REAL
+fetched 5, length 4 and 3000000000, length 4
+Result set:
+2.5	3000000001	first
+3.5	3000000002	second
+disconnecting
+connected
+money fetched 2.5, length 4
+Result set:
+2.50
+short buffer SQL_UPDATE failed
+07006=The column's data does not fit the buffer bound for it.
+short buffer SQL_ADD failed
+07006=The column's data does not fit the buffer bound for it.
+Result set:
+5
+disconnecting

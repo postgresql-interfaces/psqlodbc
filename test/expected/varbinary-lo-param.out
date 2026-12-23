@@ -4,7 +4,6 @@ INSERT INTO varbinlo (id, lo_col) VALUES (2, ?) (bound buffer)
 INSERT INTO varbinlo (id, ba) VALUES (3, ?) (data at execution)
 INSERT INTO varbinlo (id, ba) VALUES (4, ?) (bound buffer)
 INSERT INTO varbinlo (id, o) VALUES (5, ?) (data at execution)
-insert failed with SQLSTATE 22P02
 INSERT INTO varbinlo (id, o) VALUES (6, ?) (bound buffer)
 SELECT ? IS NULL
 Result set:
@@ -30,6 +29,7 @@ SELECT ? IS NULL
 Result set:
 0
 Result set:
+5
 6
 7
 INSERT INTO varbinlo (id, lo_col) VALUES (9, ?) (same binding)

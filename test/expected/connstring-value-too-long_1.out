@@ -1,0 +1,14 @@
+Servername of 255 bytes: passed on
+Servername of 256 bytes: refused: 08001: The value of Servername is too long
+Server of 256 bytes: refused: 08001: The value of Servername is too long
+Servername of 256 bytes, then an empty one: passed on
+Database of 255 bytes: passed on
+Database of 256 bytes: refused: 08001: The value of Database is too long
+UID of 255 bytes: passed on
+UID of 256 bytes: refused: 08001: The value of Username is too long
+Username of 256 bytes: refused: 08001: The value of Username is too long
+SQLConnect user name of 255 bytes: passed on
+SQLConnect user name of 256 bytes: refused: 08001: The value of Username is too long
+Port of 10 bytes: every port tried
+Port of 255 bytes: passed on
+Port of 256 bytes: refused: 08001: The value of Port is too long

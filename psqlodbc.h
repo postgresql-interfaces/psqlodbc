@@ -729,7 +729,8 @@ typedef struct
 	char		database[MEDIUM_REGISTRY_LEN];
 	char		username[MEDIUM_REGISTRY_LEN];
 	pgNAME		password;
-	char		port[SMALL_REGISTRY_LEN];
+	/* a list of ports, one for each host of server */
+	char		port[MEDIUM_REGISTRY_LEN];
 	char		sslmode[16];
 	char		onlyread[SMALL_REGISTRY_LEN];
 	char		fake_oid_index[SMALL_REGISTRY_LEN];
@@ -773,7 +774,19 @@ typedef struct
 	signed char	xa_opt;
 #endif /* _HANDLE_ENLIST_IN_DTC_ */
 	GLOBAL_VALUES drivers;		/* moved from driver's option */
+	/*
+	 * One CI_TOO_LONG_ bit for each of dsn, server, port, database and
+	 * username. A bit is set when the value did not fit in its field and
+	 * was cut. CC_connect() refuses to connect while one is set.
+	 */
+	UInt4		too_long;
 } ConnInfo;
+
+#define CI_TOO_LONG_DSN			(1L << 0)
+#define CI_TOO_LONG_SERVER		(1L << 1)
+#define CI_TOO_LONG_PORT		(1L << 2)
+#define CI_TOO_LONG_DATABASE	(1L << 3)
+#define CI_TOO_LONG_USERNAME	(1L << 4)
 
 #define SUPPORT_DESCRIBE_PARAM(conninfo_) (conninfo_->use_server_side_prepare)
 

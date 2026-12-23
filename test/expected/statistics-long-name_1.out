@@ -1,0 +1,6 @@
+connected
+SQLStatisticsW skipped, it must reach the Unicode driver
+SQLExecute after SQLTables failed
+SQLNumResultCols failed
+HY000=No query has been executed with that handle
+disconnecting

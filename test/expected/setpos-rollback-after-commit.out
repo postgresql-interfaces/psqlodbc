@@ -1,0 +1,23 @@
+connected
+Opening a cursor on Alice's notes
+
+Alice deletes her last note
+last note: note 110
+deleted
+
+VACUUM frees its ctid, and Bob's new note takes it
+Result set:
+(0,110)
+last note: note 109
+
+Alice renames her last note to "note 1"
+not updated
+
+Alice deletes her last note again
+last note: note 109
+deleted
+
+Bob's notes
+Result set:
+(0,110)	bob private note
+disconnecting

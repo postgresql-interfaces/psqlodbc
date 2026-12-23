@@ -1,0 +1,33 @@
+connected
+SELECT * FROM (VALUES (1001::bigint, 'alice'), (1002, 'a long memo')) AS t(account, memo) ORDER BY account
+SQLFetch returned SQL_SUCCESS
+account 1001, memo "alice"
+SQLFetch returned SQL_SUCCESS_WITH_INFO
+01004=Fetched item was truncated.
+account 1002, memo "a long "
+
+SELECT * FROM (VALUES (1001::bigint, 'alice'), (9999999999, 'mallory')) AS t(account, memo) ORDER BY account
+SQLFetch returned SQL_SUCCESS
+account 1001, memo "alice"
+SQLFetch returned SQL_ERROR
+22003=Numeric value out of range
+
+SELECT * FROM (VALUES (1001::bigint, 'alice'), (9999999999, 'a long memo')) AS t(account, memo) ORDER BY account
+SQLFetch returned SQL_SUCCESS
+account 1001, memo "alice"
+SQLFetch returned SQL_ERROR
+22003=Numeric value out of range
+
+SELECT * FROM (VALUES (1001::bigint, 'alice'), (NULL, 'mallory')) AS t(account, memo) ORDER BY account
+SQLFetch returned SQL_SUCCESS
+account 1001, memo "alice"
+SQLFetch returned SQL_ERROR
+22002=StrLen_or_IndPtr was a null pointer and NULL data was retrieved
+
+SELECT * FROM (VALUES (1001::bigint, 'alice'), (NULL, 'a long memo')) AS t(account, memo) ORDER BY account
+SQLFetch returned SQL_SUCCESS
+account 1001, memo "alice"
+SQLFetch returned SQL_ERROR
+22002=StrLen_or_IndPtr was a null pointer and NULL data was retrieved
+
+disconnecting

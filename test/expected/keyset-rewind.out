@@ -1,0 +1,14 @@
+connected
+SELECT id, email FROM contacts, new email user7@example.com
+commit failed
+first row after going back: 1 user1@example.com
+SELECT id, email FROM contacts, new email someone@example.com
+commit succeeded
+first row after going back: 1 someone@example.com
+SELECT id, email FROM people, new email user7@example.com
+commit failed
+first row after going back: 1 user1@example.com
+SELECT id, email FROM people, new email someone@example.com
+commit succeeded
+first row after going back: 1 someone@example.com
+disconnecting

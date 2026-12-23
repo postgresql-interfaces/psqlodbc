@@ -82,6 +82,8 @@ struct QResultClass_
 	char *cursor_name;		/* The name of the cursor for select statements */
 	char	*command;
 	char	*notice;
+	size_t	notice_len;	/* strlen(notice) */
+	size_t	notice_alloc;	/* allocated size of notice */
 
 	TupleField *backend_tuples;	/* data from the backend (the tuple cache) */
 	TupleField *tupleField;		/* current backend tuple being retrieved */

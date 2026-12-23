@@ -1,0 +1,5 @@
+connected
+SQLExecDirectW: SQL_ERROR
+SQLGetDiagFieldW(NULL, 4096): SQL_SUCCESS_WITH_INFO, StringLength 8190
+SQLGetDiagFieldW(4096): SQL_SUCCESS_WITH_INFO, StringLength 8190, terminated
+disconnecting

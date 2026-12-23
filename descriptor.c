@@ -60,10 +60,11 @@ MYLOG(0, "!!!refcnt %p:%d -> %d\n", coli, coli->refcnt, coli->refcnt - 1);
 			/*
 			 * While coli object is in the connection COL_INFO cache table, the
 			 * cache holds its own reference to it, so refcnt cannot reach 0 here.
-			 * Once CC_clear_col_info() has released that reference (and set
-			 * acc_time to 0), every remaining reference belongs to some other
-			 * TABLE_INFO object, which may still use the contents. So the
-			 * contents must be freed only together with the object itself.
+			 * Once CC_clear_col_info() or getColumnsInfo() has released that
+			 * reference (and set acc_time to 0), every remaining reference
+			 * belongs to some other TABLE_INFO object, which may use the
+			 * contents. So the contents must be freed only together with the
+			 * object itself.
 			 */
 			if (coli->refcnt <= 0)
 			{
@@ -485,6 +486,12 @@ static void ParameterImplClass_copy(const ParameterImplClass *src, ParameterImpl
 	 */
 	INIT_NAME(target->paramName);
 	NAME_TO_NAME(target->paramName, src->paramName);
+	/*
+	 * PGType is not a descriptor field. It is the type the server
+	 * described for the parameter of the source statement's plan, which
+	 * does not apply to the statement the target belongs to.
+	 */
+	PIC_set_pgtype(*target, 0);
 }
 static void IPDFields_copy(const IPDFields *src, IPDFields *target)
 {
@@ -492,6 +499,7 @@ static void IPDFields_copy(const IPDFields *src, IPDFields *target)
 	if (src->allocated <= 0)
 	{
 		target->allocated = 0;
+		target->desc_count = 0;
 		target->parameters = NULL;
 	}
 	else
@@ -500,7 +508,7 @@ static void IPDFields_copy(const IPDFields *src, IPDFields *target)
 
 		target->parameters = (ParameterImplClass *) malloc(target->allocated * sizeof(ParameterImplClass));
 		if (!target->parameters)
-			target->allocated = 0;
+			target->allocated = target->desc_count = 0;
 		for (i = 0; i < target->allocated; i++)
 			ParameterImplClass_copy(&src->parameters[i], &target->parameters[i]);
 	}
@@ -546,6 +554,8 @@ PGAPI_CopyDesc(SQLHDESC SourceDescHandle,
 	ARDFields	*ard_src, *ard_tgt;
 	APDFields	*apd_src, *apd_tgt;
 	IPDFields	*ipd_src, *ipd_tgt;
+	OID		*pgtypes = NULL;
+	int		npgtypes = 0, i;
 
 	MYLOG(0, "entering...\n");
 	src = (DescriptorClass *) SourceDescHandle;
@@ -591,7 +601,37 @@ MYLOG(DETAIL_LOG_LEVEL, "source type=%d -> target type=%d\n", srchd->desc_type, 
 		return ret;
 	}
 	if (targethd->type_defined)
+	{
+		/*
+		 * A target that is the IPD of a prepared statement holds the
+		 * parameter types the server described. The statement is not
+		 * described again, so the target must keep these types when the
+		 * source replaces its contents, see SC_free_params().
+		 */
+		if (SQL_ATTR_IMP_PARAM_DESC == targethd->desc_type &&
+		    SQL_ATTR_IMP_PARAM_DESC == srchd->desc_type)
+		{
+			ipd_tgt = &(target->ipdf);
+			for (npgtypes = ipd_tgt->allocated; npgtypes > 0; npgtypes--)
+			{
+				if (0 != PIC_get_pgtype(ipd_tgt->parameters[npgtypes - 1]))
+					break;
+			}
+			if (npgtypes > 0)
+			{
+				pgtypes = malloc(npgtypes * sizeof(OID));
+				if (!pgtypes)
+				{
+					DC_set_error(target, DESC_NO_MEMORY_ERROR,
+								 "out of memory in PGAPI_CopyDesc");
+					return ret;
+				}
+				for (i = 0; i < npgtypes; i++)
+					pgtypes[i] = PIC_get_pgtype(ipd_tgt->parameters[i]);
+			}
+		}
 		DC_Destructor(target);
+	}
 	ret = SQL_SUCCESS;
 	switch (srchd->desc_type)
 	{
@@ -621,6 +661,15 @@ MYPRINTF(DETAIL_LOG_LEVEL, " offset_ptr=%p\n", ard_tgt->row_offset_ptr);
 			ipd_src = &(src->ipdf);
 			ipd_tgt = &(target->ipdf);
 			IPDFields_copy(ipd_src, ipd_tgt);
+			if (pgtypes)
+			{
+				extend_iparameter_bindings(ipd_tgt, npgtypes);
+				/* the kept types do not add records to the copy */
+				if (ipd_tgt->allocated >= npgtypes)
+					ipd_tgt->desc_count = ipd_src->desc_count;
+				for (i = 0; i < npgtypes && i < ipd_tgt->allocated; i++)
+					PIC_set_pgtype(ipd_tgt->parameters[i], pgtypes[i]);
+			}
 			break;
 		default:
 			MYLOG(0, "invalid descriptor handle type=%d\n", srchd->desc_type);
@@ -628,6 +677,8 @@ MYPRINTF(DETAIL_LOG_LEVEL, " offset_ptr=%p\n", ard_tgt->row_offset_ptr);
 			ret = SQL_ERROR;
 	}
 
+	if (pgtypes)
+		free(pgtypes);
 	if (SQL_SUCCESS == ret)
 		targethd->type_defined = TRUE;
         return ret;

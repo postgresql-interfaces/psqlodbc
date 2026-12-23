@@ -1,0 +1,7 @@
+connected
+read 20000 bytes with 200 SQLGetData calls
+the notice has more than one diagnostic record
+disconnecting
+found the log
+the whole value is logged for every piece: no
+the whole notice is logged for every record: no

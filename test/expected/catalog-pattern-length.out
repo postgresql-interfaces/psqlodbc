@@ -1,0 +1,8 @@
+connected
+SQLTables failed with SQLSTATE HY001
+SQLColumns failed with SQLSTATE HY001
+SQLColumnPrivileges failed with SQLSTATE HY001
+SQLProcedures failed with SQLSTATE HY001
+SQLProcedureColumns failed with SQLSTATE HY001
+SQLTablePrivileges failed with SQLSTATE HY001
+disconnecting

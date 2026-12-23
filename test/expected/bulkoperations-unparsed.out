@@ -1,0 +1,29 @@
+connected
+SQL_ADD, SELECT, described columns: id note
+SQLBulkOperations succeeded
+SQL_ADD, WITH query, described columns: id note
+SQLBulkOperations failed
+HY092=the statement is read-only
+SQL_ADD, WITH query:
+SQLBulkOperations failed
+HY092=the statement is read-only
+Result set:
+1	one
+2	two
+3	three
+10	11
+disconnecting
+connected
+SQL_UPDATE_BY_BOOKMARK, SELECT, described columns: id note
+SQLBulkOperations succeeded
+SQL_UPDATE_BY_BOOKMARK, WITH query, described columns: id note
+SQLBulkOperations failed
+HY092=the statement is read-only
+SQL_UPDATE_BY_BOOKMARK, WITH query:
+SQLBulkOperations failed
+HY092=the statement is read-only
+Result set:
+2	two
+3	three
+20	21
+disconnecting

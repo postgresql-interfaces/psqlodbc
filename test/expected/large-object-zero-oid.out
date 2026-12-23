@@ -1,0 +1,11 @@
+connected
+SQLFetch with indicator: NULL, buffer 'untouched'
+SQLFetch without indicator: failed, buffer 'untouched'
+22002=StrLen_or_IndPtr was a null pointer and NULL data was retrieved
+SQLFetch with separate indicator: NULL, buffer 'untouched'
+SQLFetch with length pointer only: failed, buffer 'untouched'
+22002=StrLen_or_IndPtr was a null pointer and NULL data was retrieved
+SQLGetData with indicator: NULL, buffer 'untouched'
+SQLGetData without indicator: failed, buffer 'untouched'
+22002=StrLen_or_IndPtr was a null pointer and NULL data was retrieved
+disconnecting

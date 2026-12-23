@@ -141,7 +141,12 @@ PGAPI_Connect(HDBC hdbc,
 	ci = &conn->connInfo;
 	CC_conninfo_init(ci, INIT_GLOBALS);
 
-	make_string(szDSN, cbDSN, ci->dsn, sizeof(ci->dsn));
+	tmpstr = make_string(szDSN, cbDSN, NULL, 0);
+	if (tmpstr)
+	{
+		COPY_SETTING(ci, dsn, tmpstr, CI_TOO_LONG_DSN);
+		free(tmpstr);
+	}
 
 	/* get the values for the DSN from the registry */
 	getDSNinfo(ci, NULL);
@@ -154,10 +159,14 @@ PGAPI_Connect(HDBC hdbc,
 	 * override values from DSN info with UID and authStr(pwd) This only
 	 * occurs if the values are actually there.
 	 */
-	fchar = ci->username[0]; /* save the first byte */
-	make_string(szUID, cbUID, ci->username, sizeof(ci->username));
-	if ('\0' == ci->username[0]) /* an empty string is specified */
-		ci->username[0] = fchar; /* restore the original username */
+	tmpstr = make_string(szUID, cbUID, NULL, 0);
+	if (tmpstr)
+	{
+		/* an empty string keeps the user name of the DSN */
+		if (tmpstr[0])
+			COPY_SETTING(ci, username, tmpstr, CI_TOO_LONG_USERNAME);
+		free(tmpstr);
+	}
 	tmpstr = make_string(szAuthStr, cbAuthStr, NULL, 0);
 	if (tmpstr)
 	{
@@ -406,10 +415,13 @@ CC_cursor_count(ConnectionClass *self)
 	StatementClass *stmt;
 	int			i,
 				count = 0;
+	int			func_cs_count = 0;
 	QResultClass		*res;
 
 	MYLOG(0, "self=%p, num_stmts=%d\n", self, self->num_stmts);
 
+	/* see CC_close_eof_cursors() about the locks */
+	ENTER_INNER_CONN_CS(self, func_cs_count);
 	CONNLOCK_ACQUIRE(self);
 	for (i = 0; i < self->num_stmts; i++)
 	{
@@ -422,6 +434,7 @@ CC_cursor_count(ConnectionClass *self)
 		}
 	}
 	CONNLOCK_RELEASE(self);
+	CLEANUP_FUNC_CONN_CS(func_cs_count, self);
 
 	MYLOG(0, "leaving %d\n", count);
 
@@ -469,6 +482,34 @@ char
 CC_begin(ConnectionClass *self)
 {
 	char	ret = TRUE;
+	int		func_cs_count = 0;
+
+	/*
+	 * An MSDTC abort runs on another thread. Under the connection lock it
+	 * marks the connection as aborted and rolls the transaction back.
+	 * This function tests that mark and then sends BEGIN, so it holds the
+	 * lock for both. Without the lock, the abort can run between the test
+	 * and the BEGIN. The BEGIN then starts a new transaction. The
+	 * application expects its next statements to be part of the
+	 * aborted transaction, but the driver commits them in the new
+	 * one.
+	 */
+	ENTER_INNER_CONN_CS(self, func_cs_count);
+#ifdef	_HANDLE_ENLIST_IN_DTC_
+	/*
+	 * SC_execute() refuses a statement while CC_is_dtc_aborted() is true.
+	 * ResolveOneParam(), PGAPI_PutData() and convert_lo() call this
+	 * function for a large object without calling SC_execute() first.
+	 * Refuse here too, or the BEGIN starts a transaction on a connection
+	 * whose distributed transaction MSDTC has aborted.
+	 */
+	if (CC_is_dtc_aborted(self))
+	{
+		CC_set_error(self, CONN_EXEC_ERROR, DTC_ABORTED_ERRMSG, __FUNCTION__);
+		ret = FALSE;
+	}
+	else
+#endif /* _HANDLE_ENLIST_IN_DTC_ */
 	if (!CC_is_in_trans(self))
 	{
 		QResultClass *res = CC_send_query(self, bgncmd, NULL, 0, NULL);
@@ -477,6 +518,7 @@ CC_begin(ConnectionClass *self)
 		ret = QR_command_maybe_successful(res);
 		QR_Destructor(res);
 	}
+	CLEANUP_FUNC_CONN_CS(func_cs_count, self);
 
 	return ret;
 }
@@ -782,15 +824,24 @@ CC_cannot_fold_identifier(const ConnectionClass *self, const char *name,
 {
 	const char *dbencoding;
 	size_t		i;
+	BOOL		ret;
+	int			entered = 0;
 
 	for (i = 0; i < len; i++)
 		if ((UCHAR) name[i] >= 0x80)
 			break;
 	if (i == len)
 		return FALSE;
+	/*
+	 * libpq can replace the setting while it is read, as the comment in
+	 * CC_get_client_encoding_code() explains.
+	 */
+	ENTER_INNER_CONN_CS((ConnectionClass *) self, entered);
 	dbencoding = self->pqconn ?
 		PQparameterStatus(self->pqconn, "server_encoding") : NULL;
-	return !dbencoding || 1 == pg_mb_maxlen(pg_CS_code(dbencoding));
+	ret = (!dbencoding || 1 == pg_mb_maxlen(pg_CS_code(dbencoding)));
+	LEAVE_INNER_CONN_CS(entered, (ConnectionClass *) self);
+	return ret;
 }
 
 /* This is called by SQLDisconnect also */
@@ -855,6 +906,12 @@ CC_cleanup(ConnectionClass *self, BOOL keepCommunication)
 		}
 	}
 	/*
+	 * A detached statement cannot clear this pointer itself, and a pointer
+	 * left here would make SC_execute() refuse every statement of the
+	 * next session.
+	 */
+	self->need_data_autocommit_stmt = NULL;
+	/*
 	 * Detach all the descs on this connection. PGAPI_FreeDesc() may be
 	 * freeing one of them on another thread, hence the connection lock.
 	 */
@@ -883,6 +940,10 @@ CC_cleanup(ConnectionClass *self, BOOL keepCommunication)
 	{
 		self->status = CONN_NOT_CONNECTED;
 		self->transact_status = CONN_IN_AUTOCOMMIT;
+#ifdef	_HANDLE_ENLIST_IN_DTC_
+		/* a new session is not part of the aborted transaction */
+		CC_no_dtc_aborted(self);
+#endif /* _HANDLE_ENLIST_IN_DTC_ */
 		self->unnamed_prepared_stmt = NULL;
 		/* a new session starts without the timeout the old one had */
 		self->stmt_timeout_in_effect = 0;
@@ -1314,9 +1375,24 @@ CC_connect(ConnectionClass *self, char *salt_para)
 	ConnInfo *ci = &(self->connInfo);
 	CSTR	func = "CC_connect";
 	char		ret, *saverr = NULL, retsend;
-	const char	*errmsg = NULL;
+	const char	*errmsg = NULL, *setting;
 
 	MYLOG(0, "entering...sslmode=%s\n", self->connInfo.sslmode);
+
+	/*
+	 * copy_setting() cuts a value that is too long for its field. Refuse
+	 * to connect with a cut value: it can be the name of a different
+	 * data source, server, port, database or role from the one that the
+	 * application asked for.
+	 */
+	if (NULL != (setting = too_long_setting(ci)))
+	{
+		char	emsg[64];
+
+		SPRINTF_FIXED(emsg, "The value of %s is too long", setting);
+		CC_set_error(self, CONN_OPENDB_ERROR, emsg, func);
+		return 0;
+	}
 
 	ret = LIBPQ_CC_connect(self, salt_para);
 	if (ret <= 0)
@@ -1522,7 +1598,14 @@ char CC_get_escape(const ConnectionClass *self)
 {
 	const char	   *scf;
 	static const ConnectionClass *conn = NULL;
+	char		escape;
+	int			entered = 0;
 
+	/*
+	 * libpq can replace the setting while it is read, as the comment in
+	 * CC_get_client_encoding_code() explains.
+	 */
+	ENTER_INNER_CONN_CS((ConnectionClass *) self, entered);
 	scf = PQparameterStatus(self->pqconn, "standard_conforming_strings");
 	if (self != conn)
 	{
@@ -1540,12 +1623,14 @@ char CC_get_escape(const ConnectionClass *self)
 		 * setting is as long as the literal carries the E prefix, which
 		 * CC_can_write_literal_extension() decides.
 		 */
-		return ESCAPE_IN_LITERAL;
+		escape = ESCAPE_IN_LITERAL;
 	}
-	if (strcmp(scf, "on") != 0)
-		return ESCAPE_IN_LITERAL;
+	else if (strcmp(scf, "on") != 0)
+		escape = ESCAPE_IN_LITERAL;
 	else
-		return '\0';
+		escape = '\0';
+	LEAVE_INNER_CONN_CS(entered, (ConnectionClass *) self);
+	return escape;
 }
 
 /*
@@ -1730,18 +1815,30 @@ CC_get_error(ConnectionClass *self, int *number, char **message)
 
 /*
  *	In autocommit mode, closing the last cursor commits the transaction,
- *	see QR_close(). Returns FALSE if a close failed and left no
- *	transaction.
+ *	see QR_close(). Returns FALSE if a close failed and the connection is
+ *	not in a transaction after it.
+ *
+ * CC_close_eof_cursors(), CC_clear_cursors(), CC_mark_cursors_doubtful(),
+ * CC_cursor_count() and ProcessRollback() go through the results of
+ * every statement of the connection, and some of them close the cursors
+ * they find. Another thread can be in a call on one of those statements
+ * at the same time. The statements' own locks do not prevent that. The
+ * connection's cs does: these functions run under it, and a statement
+ * takes it to close a cursor of its results and to destroy or replace
+ * them (see SC_set_Result()). cs is taken before slock, as in
+ * CC_send_query_append().
  */
 static BOOL CC_close_eof_cursors(ConnectionClass *self)
 {
 	int	i;
+	int	func_cs_count = 0;
 	BOOL	ret = TRUE;
 	StatementClass	*stmt;
 	QResultClass	*res;
 
 	if (!self->ncursors)
 		return ret;
+	ENTER_INNER_CONN_CS(self, func_cs_count);
 	CONNLOCK_ACQUIRE(self);
 	for (i = 0; i < self->num_stmts; i++)
 	{
@@ -1749,9 +1846,16 @@ static BOOL CC_close_eof_cursors(ConnectionClass *self)
 			continue;
 		for (res = SC_get_Result(stmt); res; res = QR_nextr(res))
 		{
+			/*
+			 * For a result with added rows (ad_count or ad_alloc is not
+			 * 0), QR_get_num_cached_tuples() does not show whether the
+			 * cache holds the whole result, see mark_cursor_lost(). Such
+			 * a result keeps its cursor.
+			 */
 			if (NULL != QR_get_cursor(res) &&
 			    QR_is_withhold(res) &&
-			    QR_once_reached_eof(res))
+			    QR_once_reached_eof(res) &&
+			    0 == res->ad_count && 0 == res->ad_alloc)
 			{
 				if (QR_get_num_cached_tuples(res) >= QR_get_num_total_tuples(res) ||
 					SQL_CURSOR_FORWARD_ONLY == stmt->options.cursor_type)
@@ -1767,6 +1871,7 @@ static BOOL CC_close_eof_cursors(ConnectionClass *self)
 		}
 	}
 	CONNLOCK_RELEASE(self);
+	CLEANUP_FUNC_CONN_CS(func_cs_count, self);
 	return ret;
 }
 
@@ -1778,18 +1883,30 @@ static BOOL CC_close_eof_cursors(ConnectionClass *self)
  * PGAPI_BulkOperations() fail on it, which is what
  * SQL_CURSOR_ROLLBACK_BEHAVIOR announces as SQL_CB_CLOSE. A result of
  * SQLExecDirect() or SQLExecute() is declared WITH HOLD and is not
- * reached from CC_on_commit(), so this keeps the SQL_CB_PRESERVE that
- * SQL_CURSOR_COMMIT_BEHAVIOR announces.
+ * reached from CC_on_commit(). So a commit does not mark such a
+ * result. This matches SQL_CB_PRESERVE, the value that the
+ * driver reports for SQL_CURSOR_COMMIT_BEHAVIOR.
  *
- * A forward-only cursor that has reached EOF keeps every row it can
- * still fetch in the cache, so its result stays usable. The count tested
- * is QR_get_num_total_read(): CC_close_eof_cursors() tests
- * QR_get_num_total_tuples(), which adds the rows added through the
- * cursor, and those are not fetchable from the cache.
+ * A forward-only cursor that has reached EOF has every row that it can
+ * fetch in the cache, so its result stays usable.
+ *
+ * A result with added rows (ad_count or ad_alloc above 0) is always
+ * marked. The number of cached rows does not show whether such a result
+ * is cached in full. SC_pos_newload() and QR_next_tuple() append added
+ * rows to the cache while they fit, so the number of cached rows can
+ * reach QR_get_num_total_read() although the cache starts after the
+ * first row or holds only some of the added rows. The rollback that
+ * closes the cursor also undoes the inserts, but UndoRollback() runs
+ * after the cursor is gone and leaves the rows in the cache and in
+ * ad_count, which SC_pos_newload() uses to place the key of the next
+ * added row. ROLLBACK TO SAVEPOINT takes added rows out of ad_count but
+ * not out of the cache; ad_alloc stays set and shows that there were
+ * some.
  */
 static void mark_cursor_lost(const StatementClass *stmt, QResultClass *res)
 {
-	if (!(QR_once_reached_eof(res) &&
+	if (res->ad_count > 0 || res->ad_alloc > 0 ||
+	    !(QR_once_reached_eof(res) &&
 	      (QR_get_num_cached_tuples(res) >= QR_get_num_total_read(res) ||
 	       SQL_CURSOR_FORWARD_ONLY == stmt->options.cursor_type)))
 		QR_set_cursor_lost(res);
@@ -2724,7 +2841,10 @@ MYLOG(DETAIL_LOG_LEVEL, "Discarded a RELEASE result\n");
 				CC_set_error(self, CONN_NOT_IMPLEMENTED_ERROR, "COPY ... FROM STDIN / TO STDOUT is not supported in ODBC", func);
 				QR_set_rstatus(res, PORES_FATAL_ERROR);
 
+				/* see CC_log_error() about the lock */
+				CONNLOCK_ACQUIRE(self);
 				MYLOG(0, " error - %s\n", CC_get_errormsg(self));
+				CONNLOCK_RELEASE(self);
 				ReadyToReturn = TRUE;
 				retres = NULL;
 				goto cleanup;
@@ -2734,7 +2854,10 @@ MYLOG(DETAIL_LOG_LEVEL, "Discarded a RELEASE result\n");
 				handle_pgres_error(self, pgres, "send_query", res, TRUE);
 				CC_on_abort(self, CONN_DEAD);
 
+				/* see CC_log_error() about the lock */
+				CONNLOCK_ACQUIRE(self);
 				MYLOG(0, " error - %s\n", CC_get_errormsg(self));
+				CONNLOCK_RELEASE(self);
 				ReadyToReturn = TRUE;
 				retres = NULL;
 				break;
@@ -2780,7 +2903,6 @@ MYLOG(DETAIL_LOG_LEVEL, " rollback_on_error=%d CC_is_in_trans=%d discard_next_sa
 		}
 	}
 
-	CLEANUP_FUNC_CONN_CS(func_cs_count, self);
 #undef	return
 	/*
 	 * Break before being ready to return.
@@ -2844,11 +2966,14 @@ MYLOG(DETAIL_LOG_LEVEL, " ignored abort_on_conn\n");
 				}
 				else if (retres)
 				{
+					/* see CC_log_error() about the lock */
+					CONNLOCK_ACQUIRE(self);
 					if (NULL == CC_get_errormsg(self) ||
 					    !CC_get_errormsg(self)[0])
 						CC_set_errormsg(self, QR_get_message(retres));
 					if (!self->sqlstate[0])
 						STRCPY_FIXED(self->sqlstate, retres->sqlstate);
+					CONNLOCK_RELEASE(self);
 				}
 			}
 		}
@@ -2860,8 +2985,18 @@ MYLOG(DETAIL_LOG_LEVEL, " ignored abort_on_conn\n");
 	 * XXX: Once we stop using the socket directly, and do everything with
 	 * libpq, we can get rid of the transaction_status field altogether
 	 * and always ask libpq for it.
+	 *
+	 * When a transaction has ended, LIBPQ_update_transaction_status()
+	 * calls CC_on_commit() or CC_on_abort(). They go through the results
+	 * of every statement of the connection, so the connection's cs is
+	 * held until that is done. If cs were released first, another thread
+	 * could take it after this call has sent COMMIT and find
+	 * CC_is_in_trans() true. That thread would not send BEGIN. The
+	 * thread would then open a large object descriptor, and the server
+	 * would close it as soon as lo_open() returns.
 	 */
 	LIBPQ_update_transaction_status(self);
+	CLEANUP_FUNC_CONN_CS(func_cs_count, self);
 
 	if (retres)
 		QR_set_conn(retres, self);
@@ -3144,8 +3279,50 @@ CC_lookup_lo(ConnectionClass *self)
 
 	MYLOG(0, "entering...\n");
 
-	res = CC_send_query(self, "select oid, typbasetype from pg_type where typname = '"  PG_TYPE_LO_NAME "'",
-		NULL, READ_ONLY_QUERY, NULL);
+	/*
+	 * pg_type can hold a type named lo in every schema. Another user can
+	 * create one in a schema that the user owns, and any user can create
+	 * one in the temporary schema of a session. A type in the temporary
+	 * schema of another session is never taken. Take the type that this
+	 * session sees under the name lo. The ::lo cast of a large object
+	 * parameter names the same type. Without a visible type, take the
+	 * type of the lo extension, which can be in a schema outside the
+	 * search_path. Take it only if a superuser or the database owner owns
+	 * the extension. From PostgreSQL 13 on, lo is a trusted extension:
+	 * any user with CREATE on the database can create it in a schema that
+	 * the user owns, and then owns the extension. The server has
+	 * extensions from 9.1 on.
+	 */
+	if (PG_VERSION_GE(self, 9.1))
+		res = CC_send_query(self,
+			"select t.oid, t.typbasetype from pg_catalog.pg_type t"
+			" where t.typname operator(pg_catalog.=) '" PG_TYPE_LO_NAME "'"
+			" and not pg_catalog.pg_is_other_temp_schema(t.typnamespace)"
+			" and (pg_catalog.pg_type_is_visible(t.oid) or exists"
+			" (select 1 from pg_catalog.pg_depend d, pg_catalog.pg_extension e"
+			" where d.classid operator(pg_catalog.=)"
+			" 'pg_catalog.pg_type'::pg_catalog.regclass"
+			" and d.objid operator(pg_catalog.=) t.oid"
+			" and d.refclassid operator(pg_catalog.=)"
+			" 'pg_catalog.pg_extension'::pg_catalog.regclass"
+			" and d.refobjid operator(pg_catalog.=) e.oid"
+			" and d.deptype operator(pg_catalog.=) 'e'"
+			" and e.extname operator(pg_catalog.=) '" PG_TYPE_LO_NAME "'"
+			" and (e.extowner operator(pg_catalog.=)"
+			" (select db.datdba from pg_catalog.pg_database db"
+			" where db.datname operator(pg_catalog.=)"
+			" pg_catalog.current_database())"
+			" or exists (select 1 from pg_catalog.pg_roles r"
+			" where r.oid operator(pg_catalog.=) e.extowner"
+			" and r.rolsuper))))"
+			" order by pg_catalog.pg_type_is_visible(t.oid) desc",
+			NULL, READ_ONLY_QUERY, NULL);
+	else
+		res = CC_send_query(self,
+			"select oid, typbasetype from pg_catalog.pg_type"
+			" where typname operator(pg_catalog.=) '" PG_TYPE_LO_NAME "'"
+			" and pg_catalog.pg_type_is_visible(oid)",
+			NULL, READ_ONLY_QUERY, NULL);
 
 	if (!QR_command_maybe_successful(res))
 		ret = SQL_ERROR;
@@ -3161,7 +3338,16 @@ CC_lookup_lo(ConnectionClass *self)
 		if (PG_TYPE_OID == basetype)
 			self->lo_is_domain = 1;
 		else if (0 != basetype)
-			self->lobj_type = 0;
+		{
+			/*
+			 * A domain over a type other than oid is not a large object
+			 * type, so lobj_type must not keep its OID. lobj_type must
+			 * not be 0 either: 0 is also the type of a parameter whose
+			 * type is not known, and such a parameter would be taken
+			 * for a large object.
+			 */
+			self->lobj_type = PG_TYPE_LO_UNDEFINED;
+		}
 	}
 	QR_Destructor(res);
 	MYLOG(0, "Got the large object oid: %d\n", self->lobj_type);
@@ -3190,7 +3376,15 @@ CC_log_error(const char *func, const char *desc, const ConnectionClass *self)
 
 	if (self)
 	{
+		/*
+		 * Another thread's call on the connection can replace and free
+		 * the message, under the connection's slock, while a call on one
+		 * of its statements logs it. CC_set_error() calls this with the
+		 * lock held, so the lock must be recursive.
+		 */
+		CONNLOCK_ACQUIRE((ConnectionClass *) self);
 		MYLOG(0, "CONN ERROR: func=%s, desc='%s', errnum=%d, errmsg='%s'\n", func, desc, self->__error_number, NULLCHECK(self->__error_message));
+		CONNLOCK_RELEASE((ConnectionClass *) self);
 		MYLOG(DETAIL_LOG_LEVEL, "            ------------------------------------------------------------\n");
 		MYLOG(DETAIL_LOG_LEVEL, "            henv=%p, conn=%p, status=%u, num_stmts=%d\n", self->henv, self, self->status, self->num_stmts);
 		MYLOG(DETAIL_LOG_LEVEL, "            pqconn=%p, stmts=%p, lobj_type=%d\n", self->pqconn, self->stmts, self->lobj_type);
@@ -3386,6 +3580,38 @@ log_pqopt_options(const PQconninfoOption *options)
 	MYPRINTF(0, "}\n");
 }
 
+/*
+ * Return TRUE if libpq has a source of its own for sslmode that the driver
+ * does not read: a service, named in pqopt or by PGSERVICE, or PGSSLMODE.
+ * options is what PQconninfoParse() made of pqopt. PQconninfoParse() does
+ * not expand a service. An sslmode in pqopt itself does not make this
+ * TRUE. When this returns FALSE, LIBPQ_connect() passes the driver's
+ * default and refuses an sslmode in pqopt that differs from it. When this
+ * returns TRUE, an sslmode in pqopt goes to libpq without that check, and
+ * libpq prefers it to the service and the environment.
+ */
+static BOOL
+sslmode_is_left_to_libpq(const PQconninfoOption *options)
+{
+	const PQconninfoOption *option;
+	const char *env;
+
+	for (option = options; option && option->keyword; option++)
+	{
+		BOOL	is_service = (strcmp(option->keyword, "service") == 0);
+
+		if (!is_service && strcmp(option->keyword, "sslmode") != 0)
+			continue;
+		if (is_service && NULL != option->val)
+			return TRUE;
+		/* PGSERVICE, PGSSLMODE: an empty one does not set a value */
+		if (NULL != option->envvar &&
+		    NULL != (env = getenv(option->envvar)) && env[0] != '\0')
+			return TRUE;
+	}
+	return FALSE;
+}
+
 static int
 LIBPQ_connect(ConnectionClass *self)
 {
@@ -3459,6 +3685,18 @@ LIBPQ_connect(ConnectionClass *self)
 	switch (ci->sslmode[0])
 	{
 		case '\0':
+			/*
+			 * SSLmode is not set. libpq prefers a parameter passed here
+			 * to the same setting in a service or in the environment.
+			 * So do not pass the driver's default when one of them may
+			 * set sslmode. The default, disable, would replace the
+			 * verify-full of a service, without an error.
+			 */
+			if (!sslmode_is_left_to_libpq(conninfoOption))
+			{
+				opts[cnt] = "sslmode";
+				vals[cnt++] = DEFAULT_SSLMODE;
+			}
 			break;
 		case SSLLBYTE_VERIFY:
 			opts[cnt] = "sslmode";
@@ -3845,6 +4083,45 @@ schema_appendPQExpBuffer1(PQExpBufferData *buf, const char *fmt, const char *s1,
 	 (conn->transact_status |= CONN_IN_AUTOCOMMIT) :		\
 	 (conn->transact_status &= ~CONN_IN_AUTOCOMMIT))
 
+/*
+ * Copy the sslmode of the connection to buf: SSLmode if it is set, otherwise
+ * the mode libpq took from its service or from PGSSLMODE. The MSDTC process
+ * has a different environment and account, so it cannot look that mode up
+ * itself. An empty SSLmode there means the driver's default, disable.
+ * Return FALSE, with buf empty, when neither of them gives a mode.
+ */
+static BOOL
+CC_get_sslmode_in_effect(const ConnectionClass *conn, char *buf, size_t bufsize)
+{
+	const ConnInfo *ci = &(conn->connInfo);
+	PQconninfoOption *options, *option;
+	BOOL	found = FALSE;
+
+	buf[0] = '\0';
+	if (ci->sslmode[0])
+	{
+		strncpy_null(buf, ci->sslmode, bufsize);
+		return TRUE;
+	}
+	if (NULL == conn->pqconn ||
+	    NULL == (options = PQconninfo(conn->pqconn)))
+		return FALSE;
+	for (option = options; option->keyword; option++)
+	{
+		if (strcmp(option->keyword, "sslmode") != 0)
+			continue;
+		if (NULL != option->val && option->val[0] != '\0' &&
+		    strlen(option->val) < bufsize)
+		{
+			strncpy_null(buf, option->val, bufsize);
+			found = TRUE;
+		}
+		break;
+	}
+	PQconninfoFree(options);
+	return found;
+}
+
 DLL_DECLARE void PgDtc_create_connect_string(void *self, char *connstr, int strsize)
 {
 	ConnectionClass	*conn = (ConnectionClass *) self;
@@ -3852,6 +4129,7 @@ DLL_DECLARE void PgDtc_create_connect_string(void *self, char *connstr, int strs
 	const char *drivername = ci->drivername;
 	char	xaOptStr[32];
 	char	encoded_pwd[LARGE_REGISTRY_LEN];
+	char	sslmode[sizeof(ci->sslmode)];
 	const char *pqopt;
 	int	olen;
 
@@ -3930,10 +4208,17 @@ DLL_DECLARE void PgDtc_create_connect_string(void *self, char *connstr, int strs
 	 * protection than the application's.
 	 */
 	pqopt = SAFE_NAME(ci->pqopt);
+	/*
+	 * pgxalib's connections must use the sslmode of this connection.
+	 * Without a known mode leave the string empty: an empty SSLmode
+	 * would let them send the password without TLS.
+	 */
+	if (!CC_get_sslmode_in_effect(conn, sslmode, sizeof(sslmode)))
+		return;
 	if (strpbrk(drivername, "{}") ||
 	    strpbrk(ci->server, ";{}") || strpbrk(ci->port, ";{}") ||
 	    strpbrk(ci->database, ";{}") || strpbrk(ci->username, ";{}") ||
-	    strpbrk(ci->sslmode, ";{}") || strpbrk(pqopt, "{}"))
+	    strpbrk(sslmode, ";{}") || strpbrk(pqopt, "{}"))
 		return;
 	olen = snprintf(connstr, strsize,
 			 "DRIVER={%s};%s"
@@ -3941,7 +4226,7 @@ DLL_DECLARE void PgDtc_create_connect_string(void *self, char *connstr, int strs
 			 "UID=%s;PWD=%s;" ABBR_SSLMODE "=%s%s%s%s",
 			 drivername, xaOptStr,
 			 ci->server, ci->port, ci->database, ci->username,
-			 encoded_pwd, ci->sslmode,
+			 encoded_pwd, sslmode,
 			 pqopt[0] ? ";" INI_PQOPT "={" : "", pqopt, pqopt[0] ? "}" : ""
 		);
 	if (olen < 0 || olen >= strsize)	/* don't register a truncated string */
@@ -3960,6 +4245,7 @@ DLL_DECLARE int PgDtc_is_recovery_available(void *self, char *reason, int rsize)
 	char	loginUser[256];
 	BOOL	outReason = FALSE;
 	BOOL	doubtRootCert = TRUE, doubtCert = TRUE;
+	char	sslmode[sizeof(ci->sslmode)];
 	const char *delim;
 
 	/*
@@ -3972,8 +4258,9 @@ DLL_DECLARE int PgDtc_is_recovery_available(void *self, char *reason, int rsize)
 	 *	Root certificate is used?
 	 */
 	doubtRootCert = FALSE;
-	if (0 == stricmp(ci->sslmode, SSLMODE_VERIFY_CA) ||
-	    0 == stricmp(ci->sslmode, SSLMODE_VERIFY_FULL))
+	CC_get_sslmode_in_effect(conn, sslmode, sizeof(sslmode));
+	if (0 == stricmp(sslmode, SSLMODE_VERIFY_CA) ||
+	    0 == stricmp(sslmode, SSLMODE_VERIFY_FULL))
 	{
 		if (outReason)
 			strncpy_null(reason, "sslmode verify-[ca|full]", rsize);
@@ -4076,6 +4363,11 @@ DLL_DECLARE void PgDtc_set_property(void *self, int property, void *value)
 				CC_no_dtc_executing(conn);
 			break;
 		case enlisted:
+			/*
+			 * Enlisting or unenlisting takes the connection out of the
+			 * aborted transaction, so clear DTC_ABORTED.
+			 */
+			CC_no_dtc_aborted(conn);
 			if (NULL != value)
 				CC_set_dtc_enlisted(conn);
 			else
@@ -4086,6 +4378,19 @@ DLL_DECLARE void PgDtc_set_property(void *self, int property, void *value)
 				CC_set_dtc_prepareRequested(conn);
 			else
 				CC_no_dtc_prepareRequested(conn);
+			break;
+		case abortedWhileEnlisted:
+			/*
+			 * Set DTC_ABORTED only on a connection that the application
+			 * has not unenlisted yet. The driver refuses work on
+			 * such a connection with DTC_ABORTED_ERRMSG until the
+			 * application unenlists it, enlists it in another
+			 * transaction or disconnects.
+			 */
+			if (NULL == value)
+				CC_no_dtc_aborted(conn);
+			else if (CC_is_dtc_enlisted(conn))
+				CC_set_dtc_aborted(conn);
 			break;
 	}
 	CONNLOCK_RELEASE(conn);
@@ -4129,6 +4434,9 @@ DLL_DECLARE int PgDtc_get_property(void *self, int property)
 			break;
 		case rolledBack:
 			ret = CC_is_dtc_rolled_back(conn);
+			break;
+		case abortedWhileEnlisted:
+			ret = CC_is_dtc_aborted(conn);
 			break;
 	}
 	CONNLOCK_RELEASE(conn);

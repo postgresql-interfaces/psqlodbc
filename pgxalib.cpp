@@ -24,6 +24,7 @@
 
 #include <string>
 #include <map>
+#include <memory>
 #include <vector>
 
 
@@ -40,14 +41,14 @@ private:
 	vector<string>	qvec;
 	int		pos;
 	bool	immediateConnection;
-	string	sqlState;
-	string	errMsg;
 
 	void	parse_xa_info();
 public:
 	XAConnection(LPCTSTR str) : connstr(str), xaconn(NULL), pos(-1), immediateConnection(false) {parse_xa_info();}
 	~XAConnection();
 	void	Reset(void);
+	/* drop the connection handle without an ODBC call */
+	void	Forget(void) {xaconn = NULL;}
 	HDBC	ActivateConnection(void);
 	void	SetPos(int spos) {pos = spos;}
 	HDBC	GetConnection(void) const {return xaconn;}
@@ -56,8 +57,14 @@ public:
 	const string &GetConnstr(void) {return connstr;}
 	const string &GetDsnstr(void) {return dsnstr;}
 	bool	GetImmediateConnection(void) {return immediateConnection;}
-	bool	AuthenticationError(void) {return sqlState == "08001" && errMsg.find("could not connect") == std::string::npos;}
 };
+/*
+ *	xatab and every XA call that works on an entry hold a reference to
+ *	it, so xa_close() on one thread cannot free an XAConnection that a
+ *	call on another thread is using. The entry disconnects when its
+ *	last reference is released.
+ */
+typedef	shared_ptr<XAConnection>	XAConnectionPtr;
 
 static class INIT_CRIT
 {
@@ -66,7 +73,7 @@ public:
 	bool			cs_init;
 	CRITICAL_SECTION	map_cs;
 	CRITICAL_SECTION	mylog_cs;
-	map<int, XAConnection>	xatab;
+	map<int, XAConnectionPtr>	xatab;
 	FILE			*LOGFP;
 	HENV			env;
 
@@ -85,7 +92,15 @@ public:
 	{
 		if (cs_init)
 		{
+			map<int, XAConnectionPtr>::iterator p;
+
 			mylog("leaving pgxadll\n");
+			/*
+			 * The process is exiting, and the driver may be
+			 * unloaded already, so the entries must not call it.
+			 */
+			for (p = xatab.begin(); p != xatab.end(); p++)
+				p->second->Forget();
 			xatab.clear();
 			FreeEnv();
 			if (LOGFP)
@@ -117,6 +132,7 @@ static int dtclog = 0;
 
 XAConnection::~XAConnection()
 {
+	Reset();
 }
 
 void XAConnection::Reset()
@@ -170,12 +186,11 @@ HDBC	XAConnection::ActivateConnection(void)
 			sizeof(errmsg), NULL);
 	mylog("SQLDriverConnect return=%d sqlstate=%s error=%s\n", ret, sqlstate, errmsg);
 	/*
-	 * Keep sqlState and errMsg: xa_recover() reads AuthenticationError()
-	 * from them. Never retry with other credentials; the connection
-	 * uses only the ones in the open string.
+	 * The connection must use only the credentials in the open string.
+	 * Do not retry a failed connect with another user name or password:
+	 * the retry would connect as a role that the open string does not
+	 * name.
 	 */
-	sqlState = (char *) sqlstate;
-	errMsg = (char *) errmsg;
 	/* xaconn doubles as the "connected" flag; never keep a freed handle */
 	SQLFreeHandle(SQL_HANDLE_DBC, xaconn);
 	xaconn = NULL;
@@ -369,6 +384,26 @@ static void XatabClear(void)
 	init_crit.xatab.clear();
 }
 
+/*
+ *	Look up the XAConnection for rmid. xa_open() and xa_close() change
+ *	xatab under the lock on other threads, so it must be searched under
+ *	the lock as well. The reference returned keeps the XAConnection
+ *	allocated after the lock is released, even if xa_close() erases the
+ *	entry from xatab.
+ */
+static XAConnectionPtr XatabFind(int rmid)
+{
+	XAConnectionPtr	xac;
+	map<int, XAConnectionPtr>::iterator p;
+
+	MLOCK_ACQUIRE;
+	p = init_crit.xatab.find(rmid);
+	if (p != init_crit.xatab.end())
+		xac = p->second;
+	MLOCK_RELEASE;
+	return xac;
+}
+
 static const char *XidToText(const XID &xid, char *rtext)
 {
 	int	glen = xid.gtrid_length, blen = xid.bqual_length;
@@ -376,7 +411,12 @@ static const char *XidToText(const XID &xid, char *rtext)
 
 	for (i = 0, j = 0; i < glen; i++, j += 2)
 		sprintf(rtext + j, "%02x", (unsigned char) xid.data[i]);
-	strcat(rtext, "-"); j++;
+	/*
+	 * Write the '-' at j and not with strcat(): for an empty gtrid the
+	 * loop does not write a terminator, and strcat() needs one.
+	 */
+	rtext[j++] = '-';
+	rtext[j] = '\0';
 	for (; i < glen + blen; i++, j += 2)
 		sprintf(rtext + j, "%02x", (unsigned char) xid.data[i]);
 	return rtext;
@@ -427,9 +467,10 @@ static int	TextToXid(XID &xid, const char *rtext)
 	blen = slen - glen - 1;
 	/*
 	 * The name comes from the server. It must fit in xid.data and
-	 * XidToText() never produces odd lengths.
+	 * XidToText() never produces odd lengths. XA requires a gtrid of at
+	 * least one byte, so a name without one is not an XID of ours either.
 	 */
-	if (glen > 2 * MAXGTRIDSIZE || blen > 2 * MAXBQUALSIZE ||
+	if (glen < 2 || glen > 2 * MAXGTRIDSIZE || blen > 2 * MAXBQUALSIZE ||
 	    0 != glen % 2 || 0 != blen % 2)
 		return -1;
 	/* and holds only the hex digits it writes, around the one '-' */
@@ -564,17 +605,18 @@ EXTERN_C static int __cdecl xa_open(char *xa_info, int rmid, long flags)
 	 * password in it, so don't log it.
 	 */
 	mylog("xa_open rmid=%d flags=%ld\n", rmid, flags);
+	XAConnectionPtr	xac;
 	MLOCK_ACQUIRE;
-	init_crit.xatab.insert(pair<int, XAConnection>(rmid, XAConnection(xa_info)));
+	/*
+	 * insert() returns the entry for rmid; never search xatab without the lock
+	 */
+	xac = init_crit.xatab.insert(pair<int, XAConnectionPtr>(rmid,
+		XAConnectionPtr(new XAConnection(xa_info)))).first->second;
 	MLOCK_RELEASE;
-	map<int, XAConnection>::iterator p;
-	p = init_crit.xatab.find(rmid);
-	if (p == init_crit.xatab.end())
-		xartn = XAER_RMERR;
-	else if (p->second.GetImmediateConnection())
+	if (xac->GetImmediateConnection())
 	{
 		mylog("xa_open calls ActivateConnection rmid=%d\n", rmid);
-		if (p->second.ActivateConnection())
+		if (xac->ActivateConnection())
 			xartn = XA_OK;
 		else
 			xartn = XAER_RMERR;
@@ -586,11 +628,11 @@ EXTERN_C static int __cdecl xa_open(char *xa_info, int rmid, long flags)
 EXTERN_C static int __cdecl xa_close(char *xa_info, int rmid, long flags)
 {
 	mylog("xa_close rmid=%d flags=%ld\n", rmid, flags);
-	map<int, XAConnection>::iterator p;
 	MLOCK_ACQUIRE;
-	p = init_crit.xatab.find(rmid);
-	if (p != init_crit.xatab.end())
-		p->second.Reset();
+	/*
+	 * The entry disconnects here unless a call on another thread is
+	 * using it; then it disconnects when that call returns.
+	 */
 	init_crit.xatab.erase(rmid);
 	if (init_crit.xatab.size() == 0)
 		FreeEnv();
@@ -608,7 +650,10 @@ EXTERN_C static int __cdecl xa_start(XID *xid, int rmid, long flags)
 
 	XidToText(*xid, pgxid);
 	mylog("xa_start %s rmid=%d flags=%ld\n", pgxid, rmid, flags);
-	init_crit.xatab.find(rmid)->second.ActivateConnection();
+	XAConnectionPtr	xac = XatabFind(rmid);
+	if (!xac)
+		return XAER_RMERR;
+	xac->ActivateConnection();
 	return XA_OK;
 }
 //
@@ -635,11 +680,10 @@ EXTERN_C static int __cdecl xa_rollback(XID *xid, int rmid, long flags)
 
 	XidToText(*xid, pgxid);
 	mylog("xa_rollback %s rmid=%d flags=%ld\n", pgxid, rmid, flags);
-	map<int, XAConnection>::iterator p;
-	p = init_crit.xatab.find(rmid);
-	if (p != init_crit.xatab.end())
+	XAConnectionPtr	xac = XatabFind(rmid);
+	if (xac)
 	{
-		HDBC	conn = p->second.ActivateConnection();
+		HDBC	conn = xac->ActivateConnection();
 		if (conn)
 		{
 			SQLCHAR	cmdmsg[512], sqlstate[8];
@@ -687,11 +731,10 @@ EXTERN_C static int __cdecl xa_prepare(XID *xid, int rmid, long flags)
 #ifdef	_SLEEP_FOR_TEST_
 	Sleep(2000);
 #endif	/* _SLEEP_FOR_TEST_ */
-	map<int, XAConnection>::iterator p;
-	p = init_crit.xatab.find(rmid);
-	if (p != init_crit.xatab.end())
+	XAConnectionPtr	xac = XatabFind(rmid);
+	if (xac)
 	{
-		HDBC	conn = p->second.GetConnection();
+		HDBC	conn = xac->GetConnection();
 		if (conn)
 		{
 		}
@@ -714,11 +757,10 @@ EXTERN_C static int __cdecl xa_commit(XID *xid, int rmid, long flags)
 #ifdef	_SLEEP_FOR_TEST_
 	Sleep(2000);
 #endif	/* _SLEEP_FOR_TEST_ */
-	map<int, XAConnection>::iterator p;
-	p = init_crit.xatab.find(rmid);
-	if (p != init_crit.xatab.end())
+	XAConnectionPtr	xac = XatabFind(rmid);
+	if (xac)
 	{
-		HDBC	conn = p->second.ActivateConnection();
+		HDBC	conn = xac->ActivateConnection();
 		if (conn)
 		{
 			SQLCHAR	cmdmsg[512], sqlstate[8];
@@ -752,20 +794,25 @@ EXTERN_C static int __cdecl xa_recover(XID *xids, long count, int rmid, long fla
 	int	rmcode = XAER_RMERR, rcount;
 
 	mylog("xa_recover rmid=%d count=%d flags=%ld\n", rmid, count, flags);
-	map<int, XAConnection>::iterator p;
-	p = init_crit.xatab.find(rmid);
-	if (p == init_crit.xatab.end())
+	XAConnectionPtr	xac = XatabFind(rmid);
+	if (!xac)
 		return rmcode;
-	HDBC	conn = p->second.ActivateConnection();
+	HDBC	conn = xac->ActivateConnection();
 	if (!conn)
 	{
-		if (p->second.AuthenticationError())
-			rmcode = 0;
+		/*
+		 * Return XAER_RMERR for every cause of a failed connection. A
+		 * return of 0 would tell MSDTC that the server does not hold a
+		 * prepared transaction. The diagnostics do not show the cause:
+		 * the driver gives every failed connection SQLSTATE 08001, and
+		 * the message text depends on the libpq version, the locale and
+		 * the server.
+		 */
 		mylog("%s returns %d\n", __FUNCTION__, rmcode);
 		return rmcode;
 	}
-	vector<string>	&vec = p->second.GetResultVec();
-	int	pos = p->second.GetPos();
+	vector<string>	&vec = xac->GetResultVec();
+	int	pos = xac->GetPos();
 	if ((flags & TMSTARTRSCAN) != 0)
 	{
 		HSTMT	stmt;
@@ -780,7 +827,20 @@ EXTERN_C static int __cdecl xa_recover(XID *xids, long count, int rmid, long fla
 			pos = -1;
 			goto onExit;
 		}
-		ret = SQLExecDirect(stmt, (SQLCHAR *) "select gid from pg_prepared_xacts", SQL_NTS);
+		/*
+		 * pg_prepared_xacts lists the prepared transactions of every
+		 * database and user of the cluster. Each name is in the encoding
+		 * of the database it was prepared in. Some names cannot be
+		 * converted to the client encoding, and one such name makes the
+		 * whole query fail. So let the server return only names in the
+		 * form that XidToText() writes: hex digits and a single '-', with
+		 * at least one hex digit before the '-'. TextToXid() checks the
+		 * returned names as well.
+		 */
+		ret = SQLExecDirect(stmt, (SQLCHAR *)
+			"select gid from pg_catalog.pg_prepared_xacts"
+			" where gid operator(pg_catalog.~)"
+			" '^[0-9a-fA-F]+-[0-9a-fA-F]*$'", SQL_NTS);
 		if (SQL_SUCCESS != ret && SQL_SUCCESS_WITH_INFO != ret)
 		{
 			SQLFreeHandle(SQL_HANDLE_STMT, stmt);
@@ -830,7 +890,7 @@ EXTERN_C static int __cdecl xa_recover(XID *xids, long count, int rmid, long fla
 	}
 	mylog("return count=%d\n", rmcode);
 onExit:
-	p->second.SetPos(pos);
+	xac->SetPos(pos);
 	return rmcode;
 }
 

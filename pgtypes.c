@@ -952,6 +952,12 @@ pgtype_attr_to_ctype(const ConnectionClass *conn, OID type, int atttypmod)
 			return SQL_C_FLOAT;
 		case PG_TYPE_BOOL:
 			return ci->drivers.bools_as_char ? SQL_C_CHAR : SQL_C_BIT;
+		case PG_TYPE_BIT:
+			/* SQL_BIT or SQL_VARCHAR, as in pgtype_attr_to_concise_type() */
+			if (1 == atttypmod)
+				return SQL_C_BIT;
+			else
+				return SQL_C_CHAR;
 
 		case PG_TYPE_BYTEA:
 			return SQL_C_BINARY;
@@ -1791,6 +1797,22 @@ getAtttypmodEtc(const StatementClass *stmt, int col, int *adtsize_or_longestlen)
 				}
 			}
 		}
+		else
+		{
+			/*
+			 * The statement does not have a result with this column, so the
+			 * column is described from the driver's own parse of the statement.
+			 * Take the typmod of the parsed field. The default C type of the
+			 * fetched column depends on the typmod, so the SQL type reported
+			 * here must depend on it too. With a typmod of -1, a bit(1) column
+			 * is described as SQL_VARCHAR and then fetched as SQL_C_BIT.
+			 */
+			const IRDFields	*irdflds = SC_get_IRDF(stmt);
+
+			if (irdflds->fi && col < (int) irdflds->nfields &&
+			    FI_is_applicable(irdflds->fi[col]))
+				atttypmod = irdflds->fi[col]->typmod;
+		}
 	}
 	return atttypmod;
 }
@@ -1823,6 +1845,13 @@ pgtype_to_sqldesctype(const StatementClass *stmt, OID type, int col, int handle_
 	int	atttypmod = getAtttypmodEtc(stmt, col, &adtsize_or_longestlen);
 
 	return pgtype_attr_to_sqldesctype(SC_get_conn(stmt), type, atttypmod, adtsize_or_longestlen, handle_unknown_size_as);
+}
+
+/* The atttypmod that the pgtype_to_*() functions describe column col with */
+int
+pgtype_atttypmod(const StatementClass *stmt, int col)
+{
+	return getAtttypmodEtc(stmt, col, NULL);
 }
 
 SQLSMALLINT

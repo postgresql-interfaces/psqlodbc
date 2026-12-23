@@ -1,0 +1,6 @@
+connected
+before ALTER TABLE: column 1: INTEGER, octet length 4, bytes after the buffer: untouched
+before ALTER TABLE: column 2: INTEGER, octet length 4, bytes after the buffer: untouched
+after ALTER TABLE: column 1: GUID, octet length 16, bytes after the buffer: untouched
+after ALTER TABLE: column 2: GUID, octet length 16, bytes after the buffer: untouched
+disconnecting

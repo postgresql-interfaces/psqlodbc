@@ -335,14 +335,16 @@ makeBracketConnectString(BOOL in_str, char **target, pgNAME item, const char *op
 #define	BRACKETED_SIZE(item)	(2 * sizeof(item) + 2)
 
 /*
- * Return the value as it has to follow "keyword=" in a connection string.
- * That is the value itself unless it contains the attribute delimiter or
- * starts with an opening bracket. Such a value would be split into further
- * keywords, or be taken for an enclosed one, when the string is parsed
- * again, so it's enclosed with braces in buf, the closing brackets doubled.
- * copyConnAttributes() removes the braces. The value isn't always what a
- * connection string set: the user name can be the one libpq reports, and
- * any of the values can come from the DSN.
+ * Return the value in the form it must have after "keyword=" in a
+ * connection string. That is the value itself unless it contains the
+ * attribute delimiter or starts with an opening bracket. When the string
+ * is parsed again, the delimiter would end the value early, and the
+ * opening bracket would be taken for the start of an enclosed value. Such
+ * a value is enclosed in braces in buf, and each closing bracket in it is
+ * doubled. copyConnAttributes() removes the braces, and copy_DSN_name()
+ * removes those of the data source name. The value is not always the one
+ * that a connection string set: the user name can be the one libpq
+ * reports, and any of the values can come from the DSN.
  */
 static const char *
 makeBracketValue(const char *value, char *buf, size_t buflen, int ccsc)
@@ -388,6 +390,7 @@ makeConnectString(char *connect_string, size_t bufsize, const ConnInfo *ci, UWOR
 {
 	char		got_dsn = (ci->dsn[0] != '\0');
 	char		encoded_item[LARGE_REGISTRY_LEN];
+	char		dsn[BRACKETED_SIZE(ci->dsn)];
 	char		database[BRACKETED_SIZE(ci->database)];
 	char		server[BRACKETED_SIZE(ci->server)];
 	char		port[BRACKETED_SIZE(ci->port)];
@@ -425,7 +428,8 @@ MYLOG(DETAIL_LOG_LEVEL, "force_abbrev=%d abbrev=%d\n", ci->force_abbrev_connstr,
 	nlen = bufsize;
 	olen = snprintf(connect_string, nlen, "%s=%s;DATABASE=%s;SERVER=%s;PORT=%s;UID=%s;PWD=%s",
 			got_dsn ? "DSN" : "DRIVER",
-			got_dsn ? ci->dsn : ci->drivername,
+			got_dsn ? makeBracketValue(ci->dsn, dsn, sizeof(dsn), ccsc)
+				: ci->drivername,
 			makeBracketValue(ci->database, database, sizeof(database), ccsc),
 			makeBracketValue(ci->server, server, sizeof(server), ccsc),
 			makeBracketValue(ci->port, port, sizeof(port), ccsc),
@@ -712,13 +716,99 @@ unfoldCXAttribute(ConnInfo *ci, const char *value)
 	ci->fetch_refcursors = (char)((flag & BIT_FETCHREFCURSORS) != 0);
 }
 
+/*
+ *	Copy the value of a setting into its field of ci. A value that does
+ *	not fit is cut, and the bit of the setting is set in ci->too_long, so
+ *	that CC_connect() refuses to connect. A cut value can be the name of a
+ *	different data source, server, port, database or role from the one
+ *	that the application asked for. A value that fits clears the bit, so
+ *	that the connection string can replace a value of the DSN that is too
+ *	long.
+ */
+void
+copy_setting(ConnInfo *ci, char *field, size_t size, const char *value,
+			 UInt4 bit)
+{
+	if (strncpy_null(field, value, size) >= size)
+		ci->too_long |= bit;
+	else
+		ci->too_long &= ~bit;
+}
+
+/*
+ *	The name of a setting whose value is too long (see copy_setting()),
+ *	or NULL when every value fits.
+ */
+const char *
+too_long_setting(const ConnInfo *ci)
+{
+	if (0 != (ci->too_long & CI_TOO_LONG_DSN))
+		return "DSN";
+	if (0 != (ci->too_long & CI_TOO_LONG_SERVER))
+		return INI_SERVER;
+	if (0 != (ci->too_long & CI_TOO_LONG_PORT))
+		return INI_PORT;
+	if (0 != (ci->too_long & CI_TOO_LONG_DATABASE))
+		return INI_DATABASE;
+	if (0 != (ci->too_long & CI_TOO_LONG_USERNAME))
+		return INI_USERNAME;
+	return NULL;
+}
+
+/*
+ *	Copy the name of the data source, without the braces that may enclose
+ *	it in the connection string. getDSNinfo() looks for a data source of
+ *	exactly this name, and it is not an error if it does not find one.
+ *	With the braces left in the name, DSN={name} would connect without
+ *	the settings of the data source, SSLmode included.
+ *
+ *	The driver manager finds the data source before the driver reads the
+ *	connection string, so read the value as the driver manager does. A
+ *	name that starts with an opening bracket ends at the first closing
+ *	bracket that is not doubled, or at the end of the value without such
+ *	a bracket. The name is never percent-encoded.
+ */
+static void
+copy_DSN_name(ConnInfo *ci, const char *in)
+{
+	char	   *out = ci->dsn;
+	size_t		outsize = sizeof(ci->dsn), i = 0;
+	BOOL		cut = FALSE;
+
+	if (OPENING_BRACKET != in[0])
+	{
+		copy_setting(ci, out, outsize, in, CI_TOO_LONG_DSN);
+		return;
+	}
+	for (in++; *in; in++)
+	{
+		if (CLOSING_BRACKET == in[0])
+		{
+			if (CLOSING_BRACKET != in[1])
+				break;
+			in++;
+		}
+		if (i + 1 >= outsize)
+		{
+			cut = TRUE;
+			break;
+		}
+		out[i++] = *in;
+	}
+	out[i] = '\0';
+	if (cut)
+		ci->too_long |= CI_TOO_LONG_DSN;
+	else
+		ci->too_long &= ~CI_TOO_LONG_DSN;
+}
+
 BOOL
 get_DSN_or_Driver(ConnInfo *ci, const char *attribute, const char *value)
 {
 	BOOL	found = TRUE;
 
 	if (stricmp(attribute, "DSN") == 0)
-		STRCPY_FIXED(ci->dsn, value);
+		copy_DSN_name(ci, value);
 	else if (stricmp(attribute, "driver") == 0)
 		STRCPY_FIXED(ci->drivername, value);
 	else
@@ -801,23 +891,46 @@ copy_or_remove_braces(char *out, size_t outsize, const char *in)
 		strncpy_null(out, in, outsize);
 }
 
+/*
+ *	copy_or_remove_braces() for a setting that must not be cut, see
+ *	copy_setting(). The length that counts is the one without the braces.
+ */
+static void
+copy_setting_without_braces(ConnInfo *ci, char *field, size_t size,
+							const char *value, UInt4 bit)
+{
+	if (OPENING_BRACKET == value[0] &&
+	    CLOSING_BRACKET == value[strlen(value) - 1])
+	{
+		pgNAME	name = decode_or_remove_braces(value);
+
+		copy_setting(ci, field, size, SAFE_NAME(name), bit);
+		NULL_THE_NAME(name);
+	}
+	else
+		copy_setting(ci, field, size, value, bit);
+}
+
 BOOL
 copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 {
 	BOOL	found = TRUE, printed = FALSE;
 
 	if (stricmp(attribute, "DSN") == 0)
-		STRCPY_FIXED(ci->dsn, value);
+		copy_DSN_name(ci, value);
 	else if (stricmp(attribute, "driver") == 0)
 		STRCPY_FIXED(ci->drivername, value);
 	else if (stricmp(attribute, INI_KDESC) == 0)
 		STRCPY_FIXED(ci->desc, value);
 	else if (stricmp(attribute, INI_DATABASE) == 0 || stricmp(attribute, ABBR_DATABASE) == 0)
-		copy_or_remove_braces(ci->database, sizeof(ci->database), value);
+		copy_setting_without_braces(ci, ci->database, sizeof(ci->database),
+									value, CI_TOO_LONG_DATABASE);
 	else if (stricmp(attribute, INI_SERVER) == 0 || stricmp(attribute, SPEC_SERVER) == 0)
-		copy_or_remove_braces(ci->server, sizeof(ci->server), value);
+		copy_setting_without_braces(ci, ci->server, sizeof(ci->server),
+									value, CI_TOO_LONG_SERVER);
 	else if (stricmp(attribute, INI_USERNAME) == 0 || stricmp(attribute, INI_UID) == 0)
-		copy_or_remove_braces(ci->username, sizeof(ci->username), value);
+		copy_setting_without_braces(ci, ci->username, sizeof(ci->username),
+									value, CI_TOO_LONG_USERNAME);
 	else if (stricmp(attribute, INI_PASSWORD) == 0 || stricmp(attribute, "pwd") == 0)
 	{
 		NULL_THE_NAME(ci->password);
@@ -829,7 +942,8 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 #endif
 	}
 	else if (stricmp(attribute, INI_PORT) == 0)
-		copy_or_remove_braces(ci->port, sizeof(ci->port), value);
+		copy_setting_without_braces(ci, ci->port, sizeof(ci->port), value,
+									CI_TOO_LONG_PORT);
 	else if (stricmp(attribute, INI_READONLY) == 0 || stricmp(attribute, ABBR_READONLY) == 0)
 		STRCPY_FIXED(ci->onlyread, value);
 	else if (stricmp(attribute, INI_PROTOCOL) == 0 || stricmp(attribute, ABBR_PROTOCOL) == 0)
@@ -873,8 +987,7 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 	}
 	else if (stricmp(attribute, INI_PQOPT) == 0 || stricmp(attribute, ABBR_PQOPT) == 0)
 	{
-		char	*hide_str = get_mylog() ?
-			hide_conninfo_secrets(value) : NULL;
+		char	*hide_str;
 
 		NULL_THE_NAME(ci->pqopt);
 		ci->pqopt_in_str = TRUE;
@@ -882,7 +995,11 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 		/*
 		 * A pqopt value can embed a libpq 'password=...', so log a copy
 		 * with the password masked and skip the generic logging below.
+		 * The copy is of the decoded value: that is what libpq reads, and
+		 * decoding can turn one keyword=value pair into several.
 		 */
+		hide_str = get_mylog() ?
+			hide_conninfo_secrets(SAFE_NAME(ci->pqopt)) : NULL;
 		MYLOG(0, "key='%s' value='%s'\n", attribute, hide_str ? hide_str : "");
 		if (hide_str)
 			free(hide_str);
@@ -950,8 +1067,11 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 				}
 				break;
 			case SSLLBYTE_DISABLE:
-			case '\0':
 				STRCPY_FIXED(ci->sslmode, SSLMODE_DISABLE);
+				break;
+			case '\0':
+				/* not set, which is how makeConnectString() writes it */
+				ci->sslmode[0] = '\0';
 				break;
 			default:
 				/*
@@ -1036,8 +1156,8 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 		found = FALSE;
 
 	/*
-	 * The value of a keyword that isn't recognized can be anything, e.g. the
-	 * password after a misspelled " PWD" or "PWD ", so don't log it.
+	 * The value of a keyword that is not recognized can be anything, e.g.
+	 * the password after a misspelled "Pasword", so do not log it.
 	 */
 	if (!found)
 		MYLOG(0, "key='%s' not found\n", attribute);
@@ -1069,7 +1189,13 @@ getCiDefaults(ConnInfo *ci)
 	ci->bytea_as_longvarbinary = DEFAULT_BYTEAASLONGVARBINARY;
 	ci->use_server_side_prepare = DEFAULT_USESERVERSIDEPREPARE;
 	ci->lower_case_identifier = DEFAULT_LOWERCASEIDENTIFIER;
-	STRCPY_FIXED(ci->sslmode, DEFAULT_SSLMODE);
+	/*
+	 * Leave sslmode empty. LIBPQ_connect() passes DEFAULT_SSLMODE for an
+	 * empty sslmode, but only when sslmode_is_left_to_libpq() is FALSE.
+	 * With DEFAULT_SSLMODE stored here, LIBPQ_connect() cannot tell the
+	 * default from a mode that the application set.
+	 */
+	ci->sslmode[0] = '\0';
 	ci->force_abbrev_connstr = 0;
 	ci->fake_mss = 0;
 	ci->bde_environment = 0;
@@ -1194,19 +1320,19 @@ MYLOG(0, "drivername=%s\n", drivername);
 	SQLGetPrivateProfileString(DSN, INI_KDESC, NULL_STRING, ci->desc, sizeof(ci->desc), ODBC_INI);
 
 	if (SQLGetPrivateProfileString(DSN, INI_SERVER, NULL_STRING, temp, sizeof(temp), ODBC_INI) > 0)
-		STRCPY_FIXED(ci->server, temp);
+		COPY_SETTING(ci, server, temp, CI_TOO_LONG_SERVER);
 
 	if (SQLGetPrivateProfileString(DSN, INI_DATABASE, NULL_STRING, temp, sizeof(temp), ODBC_INI) > 0)
-		STRCPY_FIXED(ci->database, temp);
+		COPY_SETTING(ci, database, temp, CI_TOO_LONG_DATABASE);
 
 	if (SQLGetPrivateProfileString(DSN, INI_USERNAME, NULL_STRING, temp, sizeof(temp), ODBC_INI) > 0)
-		STRCPY_FIXED(ci->username, temp);
+		COPY_SETTING(ci, username, temp, CI_TOO_LONG_USERNAME);
 
 	if (SQLGetPrivateProfileString(DSN, INI_PASSWORD, NULL_STRING, temp, sizeof(temp), ODBC_INI) > 0)
 		ci->password = decode(temp);
 
 	if (SQLGetPrivateProfileString(DSN, INI_PORT, NULL_STRING, temp, sizeof(temp), ODBC_INI) > 0)
-		STRCPY_FIXED(ci->port, temp);
+		COPY_SETTING(ci, port, temp, CI_TOO_LONG_PORT);
 
 	/* It's appropriate to handle debug and commlog here */
 	if (SQLGetPrivateProfileString(DSN, INI_DEBUG, NULL_STRING, temp, sizeof(temp), ODBC_INI) > 0)
@@ -1840,7 +1966,14 @@ decode(const char *in)
 			outs[o++] = ' ';
 		else if (inc == '%')
 		{
-			if (is_valid_percent_encoding(&in[i], ilen - i))
+			/*
+			 * Like a malformed escape, %00 is not decoded. The result is
+			 * a C string, so a NUL would end it, and the rest of the
+			 * value, such as the libpq options after it in pqopt, would
+			 * be lost without an error.
+			 */
+			if (is_valid_percent_encoding(&in[i], ilen - i) &&
+			    0 != conv_from_hex(&in[i]))
 			{
 				snprintf(&outs[o], ilen + 1 - o, "%c", conv_from_hex(&in[i]));
 				o++;
@@ -2126,6 +2259,7 @@ CC_copy_conninfo(ConnInfo *ci, const ConnInfo *sci)
 	CORR_STRCPY(username);
 	NAME_TO_NAME(ci->password, sci->password);
 	CORR_STRCPY(port);
+	CORR_VALCPY(too_long);
 	CORR_STRCPY(sslmode);
 	CORR_STRCPY(onlyread);
 	CORR_STRCPY(fake_oid_index);

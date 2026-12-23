@@ -1,0 +1,9 @@
+connected
+SQL_ROWVER: column xmin, DECIMAL_DIGITS 0, PSEUDO_COLUMN 2
+SQL_ROWVER: after DECIMAL_DIGITS 0x5a5a, after PSEUDO_COLUMN 0x5a5a
+SQL_BEST_ROWID: column id, DECIMAL_DIGITS 2, PSEUDO_COLUMN 1
+SQL_BEST_ROWID: after DECIMAL_DIGITS 0x5a5a, after PSEUDO_COLUMN 0x5a5a
+Check for SQLSpecialColumns numeric primary key
+Result set:
+NULL	id	2	numeric	10	12	2	1
+disconnecting

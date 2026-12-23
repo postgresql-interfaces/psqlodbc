@@ -1,0 +1,7 @@
+connected
+SQLStatisticsW with 10923 characters failed
+HY009=The table name is required
+SQLExecute after SQLTables failed
+SQLNumResultCols failed
+HY000=No query has been executed with that handle
+disconnecting

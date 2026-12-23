@@ -1,0 +1,8 @@
+connected
+after a connection with the effective user nobody:
+debug log: not created
+communication log: not created
+after a connection as root:
+debug log: owned by the user the process runs as
+communication log: owned by the user the process runs as
+disconnecting

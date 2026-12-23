@@ -126,7 +126,12 @@ static const char *XidToText(const XID &xid, char *rtext)
 
 	for (i = 0, j = 0; i < glen; i++, j += 2)
 		sprintf(rtext + j, "%02x", (unsigned char) xid.data[i]);
-	strcat(rtext, "-"); j++;
+	/*
+	 * Write the '-' at index j. strcat() needs a terminated string, and
+	 * with an empty gtrid sprintf() has not written to rtext.
+	 */
+	rtext[j++] = '-';
+	rtext[j] = '\0';
 	for (; i < glen + blen; i++, j += 2)
 		sprintf(rtext + j, "%02x", (unsigned char) xid.data[i]);
 	return rtext;
@@ -669,6 +674,13 @@ HRESULT IAsyncPG::RequestExec(DWORD type, HRESULT res)
 						res = E_FAIL;
 				}
 				PgDtc_set_property(econn, inprogress, (void *) 0);
+				/*
+				 * A no vote aborts the transaction: mark the connection
+				 * as the AbortExec case does.
+				 */
+				if (E_FAIL == res)
+					PgDtc_set_property(econn, abortedWhileEnlisted,
+									   (void *) 1);
 				CONN_CS_RELEASE(econn);
 			}
 			else
@@ -715,7 +727,23 @@ HRESULT IAsyncPG::RequestExec(DWORD type, HRESULT res)
 				{
 					PgDtc_set_property(econn, inprogress, (void *) 1);
 					if (!prepared)
+					{
+						/*
+						 * The application may not know yet that the
+						 * transaction was aborted. It can send more
+						 * statements and expect them to be part of this
+						 * transaction. SetDone() detaches the
+						 * connection and restores autocommit, so each
+						 * of them would be committed. Set
+						 * abortedWhileEnlisted so that the driver
+						 * refuses them. Set it under the CONN_CS that
+						 * getLockedXAConn() took: a statement that runs
+						 * after the rollback then finds it set.
+						 */
+						PgDtc_set_property(econn, abortedWhileEnlisted,
+										   (void *) 1);
 						PgDtc_one_phase_operation(econn, ONE_PHASE_ROLLBACK);
+					}
 					else if (!PgDtc_two_phase_operation(econn,
 								ROLLBACK_PREPARED, pgxid))
 						res = E_FAIL;

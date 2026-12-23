@@ -1,4 +1,5 @@
 connected
 statement: 2000 of 2000 calls failed as expected, 0 unexpected diagnostics
 connection: 2000 of 2000 calls failed as expected, 0 unexpected diagnostics
+statement with the connection's message: 2000 of 2000 calls failed as expected, 0 unexpected diagnostics
 disconnecting

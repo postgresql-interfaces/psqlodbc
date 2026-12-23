@@ -38,16 +38,34 @@
 #include "qresult.h"
 #include "loadlib.h"
 
-BOOL	SC_connection_lost_check(StatementClass *stmt, const char *funcname)
+/*
+ * Replaces the error of the statement by the one for a lost connection.
+ * A call that runs on the statement in another thread sets and frees that
+ * error under the statement lock, so the caller must hold the lock.
+ */
+static void
+SC_set_connection_lost_error(StatementClass *stmt, const char *funcname)
 {
-	ConnectionClass	*conn = SC_get_conn(stmt);
 	char	message[64];
 
-	if (NULL != conn->pqconn)
-		return	FALSE;
 	SC_clear_error(stmt);
 	SPRINTF_FIXED(message, "%s unable due to the connection lost", funcname);
 	SC_set_error(stmt, STMT_COMMUNICATION_ERROR, message, funcname);
+}
+
+/*
+ * The API functions call this without the statement lock, so it
+ * takes the lock itself to set the error.
+ */
+BOOL	SC_connection_lost_check(StatementClass *stmt, const char *funcname)
+{
+	ConnectionClass	*conn = SC_get_conn(stmt);
+
+	if (NULL != conn->pqconn)
+		return	FALSE;
+	ENTER_STMT_CS(stmt);
+	SC_set_connection_lost_error(stmt, funcname);
+	LEAVE_STMT_CS(stmt);
 	return TRUE;
 }
 
@@ -74,11 +92,26 @@ SQLBindCol(HSTMT StatementHandle,
 RETCODE		SQL_API
 SQLCancel(HSTMT StatementHandle)
 {
+	StatementClass *stmt = (StatementClass *) StatementHandle;
+
 	MYLOG(0, "Entering\n");
 	/* Not that neither ENTER_STMT_CS nor StartRollbackState is called */
 	/* SC_clear_error((StatementClass *) StatementHandle); maybe this neither */
-	if (SC_connection_lost_check((StatementClass *) StatementHandle, __FUNCTION__))
+	/*
+	 * SQLCancel must not wait for the call it is to cancel, so it cannot
+	 * use SC_connection_lost_check(), which waits for the statement lock.
+	 * It reports the lost connection only when the lock is free. When
+	 * another thread holds the lock, that thread sets and frees the error
+	 * of the statement, so SQLCancel must not write the error. It calls
+	 * PGAPI_Cancel(), which is safe with a lost connection:
+	 * CC_send_cancel_request() returns FALSE when pqconn is NULL.
+	 */
+	if (NULL == SC_get_conn(stmt)->pqconn && TRY_ENTER_STMT_CS(stmt))
+	{
+		SC_set_connection_lost_error(stmt, __FUNCTION__);
+		LEAVE_STMT_CS(stmt);
 		return SQL_ERROR;
+	}
 	return PGAPI_Cancel(StatementHandle);
 }
 
@@ -740,8 +773,16 @@ SQLSetParam(HSTMT StatementHandle,
 			SQLSMALLINT ParameterScale, PTR ParameterValue,
 			SQLLEN *StrLen_or_Ind)
 {
+	StatementClass *stmt = (StatementClass *) StatementHandle;
+
 	MYLOG(0, "Entering\n");
-	SC_clear_error((StatementClass *) StatementHandle);
+	/*
+	 * A call on the statement in another thread sets and frees the error
+	 * under the statement lock, so clear the error under that lock.
+	 */
+	ENTER_STMT_CS(stmt);
+	SC_clear_error(stmt);
+	LEAVE_STMT_CS(stmt);
 
 	/*
 	 * return PGAPI_SetParam(StatementHandle, ParameterNumber, ValueType,

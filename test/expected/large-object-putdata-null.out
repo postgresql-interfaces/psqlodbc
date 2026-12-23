@@ -1,0 +1,18 @@
+connected
+large objects and SQL_NULL_DATA as SQL_C_CHAR...
+Result set:
+101	NULL
+102	alice
+103	NULL
+104	alice
+105	NULL
+106	carol
+large objects and SQL_NULL_DATA as SQL_C_BINARY...
+Result set:
+201	NULL
+202	alice
+203	NULL
+204	alice
+205	NULL
+206	carol
+disconnecting

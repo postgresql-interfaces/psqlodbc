@@ -1,0 +1,26 @@
+connected
+-- the rows of the rowset can't be reloaded
+rows in the rowset: 7 8 9
+SQLFetchScroll PRIOR failed
+SQLSetPos failed
+HY107=Row value out of range
+rows in the table afterwards
+Result set:
+1 2 3 4 5 6 7 8 9
+-- a row of the rowset can't be converted
+rows in the rowset: 7 8 9
+SQLFetchScroll PRIOR failed
+SQLSetPos failed
+HY107=Row value out of range
+rows in the table afterwards
+Result set:
+1 2 3 4 5 6 7 8 9
+-- a row of the rowset can't be converted, bulk operation
+rows in the rowset: 7 8 9
+SQLFetchScroll PRIOR failed
+SQLSetPos failed
+HY109=No rowset for the bulk operation
+rows in the table afterwards
+Result set:
+1 2 3 4 5 6 7 8 9
+disconnecting

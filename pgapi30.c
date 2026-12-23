@@ -685,6 +685,7 @@ ARDSetField(DescriptorClass *desc, SQLSMALLINT RecNumber,
 	ARDFields	*opts = &(desc->ardf);
 	SQLSMALLINT	row_idx;
 	BOOL		unbind = TRUE;
+	StatementClass	*stmt;
 
 	switch (FieldIdentifier)
 	{
@@ -833,6 +834,17 @@ ARDSetField(DescriptorClass *desc, SQLSMALLINT RecNumber,
 		case SQL_DESC_DATA_PTR:
 			unbind = FALSE;
 			opts->bindings[row_idx].buffer = Value;
+			/*
+			 * A new buffer takes a new described_ctype, as in PGAPI_BindCol().
+			 * An explicit descriptor can be attached to several statements, so
+			 * desc_owner_stmt() returns NULL for it and the described C type is
+			 * not known (0).
+			 */
+			stmt = desc_owner_stmt(desc);
+			opts->bindings[row_idx].described_ctype =
+				NULL == Value || NULL == stmt ? 0 :
+				binding_described_ctype(stmt,
+					opts->bindings[row_idx].returntype, row_idx);
 			break;
 		case SQL_DESC_INDICATOR_PTR:
 			unbind = FALSE;
@@ -908,10 +920,11 @@ static  void parameter_ibindings_set(IPDFields *opts, int params, BOOL maxset)
 	 */
 	if (params < 0)
 		return;
-	if (params == opts->allocated)
+	if (params == opts->desc_count)
 		return;
-	if (params > opts->allocated)
+	if (params > opts->desc_count)
 	{
+		/* sets desc_count even when the records are already allocated */
 		extend_iparameter_bindings(opts, params);
 		return;
 	}
@@ -919,8 +932,20 @@ static  void parameter_ibindings_set(IPDFields *opts, int params, BOOL maxset)
 
 	for (i = opts->allocated; i > params; i--)
 		reset_a_iparameter_binding(opts, i);
-	opts->allocated = params;
-	if (0 == params)
+	/*
+	 * Keep the records of parameters that the server has described for a
+	 * prepared statement: as in SC_free_params(), the next execution needs
+	 * their types. The application does not see them: desc_count is the count
+	 * it asked for.
+	 */
+	for (i = opts->allocated; i > params; i--)
+	{
+		if (0 != PIC_get_pgtype(opts->parameters[i - 1]))
+			break;
+	}
+	opts->allocated = i;
+	opts->desc_count = params;
+	if (0 == opts->allocated)
 	{
 		free(opts->parameters);
 		opts->parameters = NULL;
@@ -1129,7 +1154,7 @@ IPDSetField(DescriptorClass *desc, SQLSMALLINT RecNumber,
 			parameter_ibindings_set(ipdopts, RecNumber, TRUE);
 			break;
 	}
-	if (RecNumber <= 0 || RecNumber > ipdopts->allocated)
+	if (RecNumber <= 0 || RecNumber > ipdopts->desc_count)
 	{
 MYLOG(DETAIL_LOG_LEVEL, "RecN=%d allocated=%d\n", RecNumber, ipdopts->allocated);
 		DC_set_error(desc, DESC_BAD_PARAMETER_NUMBER_ERROR,
@@ -1173,10 +1198,11 @@ MYLOG(DETAIL_LOG_LEVEL, "RecN=%d allocated=%d\n", RecNumber, ipdopts->allocated)
 			break;
 		case SQL_DESC_NAME:
 			/*
-			 * BufferLength is the byte length of the string and the
-			 * string isn't necessarily NUL-terminated unless SQL_NTS.
+			 * BufferLength is the byte length of the string. Unless
+			 * it is SQL_NTS, the string may lack a terminator. A
+			 * length of 0 is an empty name, and Value is not read.
 			 */
-			if (Value && BufferLength > 0)
+			if (Value && BufferLength >= 0)
 				STRN_TO_NAME(ipdopts->parameters[para_idx].paramName, Value, BufferLength);
 			else if (Value)
 				STR_TO_NAME(ipdopts->parameters[para_idx].paramName, Value);
@@ -1745,7 +1771,7 @@ IPDGetField(DescriptorClass *desc, SQLSMALLINT RecNumber,
 				return SQL_ERROR;
 			}
 			/* RecNumber should be less than or equal to the number of descriptor records */
-			else if (RecNumber > ipdopts->allocated)
+			else if (RecNumber > ipdopts->desc_count)
 				return SQL_NO_DATA;
 	}
 	para_idx = RecNumber - 1;
@@ -1799,7 +1825,7 @@ IPDGetField(DescriptorClass *desc, SQLSMALLINT RecNumber,
 			break;
 		case SQL_DESC_COUNT:
 			rettype = SQL_IS_SMALLINT;
-			ival = ipdopts->allocated;
+			ival = ipdopts->desc_count;
 			break;
 		case SQL_DESC_PARAMETER_TYPE:
 			rettype = SQL_IS_SMALLINT;
@@ -2826,10 +2852,16 @@ RETCODE	bulk_ope_callback(RETCODE retcode, void *para)
 	QResultClass	*res;
 	IRDFields	*irdflds;
 	PG_BM		pg_bm;
+	int		conn_cs_count = 0;
 
+	/* hold the connection lock while autocommit is off, see PGAPI_SetPos() */
+	conn = SC_get_conn(s->stmt);
+	ENTER_INNER_CONN_CS(conn, conn_cs_count);
 	if (s->need_data_callback)
 	{
 		MYLOG(0, "entering in\n");
+		if (conn->need_data_autocommit_stmt == s->stmt)
+			conn->need_data_autocommit_stmt = NULL;
 		s->processed++;
 		s->idx++;
 	}
@@ -2866,17 +2898,20 @@ RETCODE	bulk_ope_callback(RETCODE retcode, void *para)
 			if (!cbdata)
 			{
 				SC_set_error(s->stmt, STMT_NO_MEMORY_ERROR, "Couldn't allocate memory for cbdata.", func);
+				LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 				return SQL_ERROR;
 			}
 			memcpy(cbdata, s, sizeof(bop_cdata));
 			cbdata->need_data_callback = TRUE;
 			if (0 == enqueueNeedDataCallback(s->stmt, bulk_ope_callback, cbdata))
 				ret = SQL_ERROR;
+			else if (s->auto_commit_needed)
+				conn->need_data_autocommit_stmt = s->stmt;
+			LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 			return ret;
 		}
 		s->processed++;
 	}
-	conn = SC_get_conn(s->stmt);
 	if (s->auto_commit_needed &&
 	    !CC_set_autocommit(conn, TRUE) &&
 	    SQL_ERROR != ret)
@@ -2885,6 +2920,7 @@ RETCODE	bulk_ope_callback(RETCODE retcode, void *para)
 		SC_set_error(s->stmt, STMT_EXEC_ERROR, "Could not commit the bulk operation", __FUNCTION__);
 		ret = SQL_ERROR;
 	}
+	LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 	irdflds = SC_get_IRDF(s->stmt);
 	if (irdflds->rowsFetched)
 		*(irdflds->rowsFetched) = s->processed;
@@ -2901,6 +2937,7 @@ PGAPI_BulkOperations(HSTMT hstmt, SQLSMALLINT operationX)
 	bop_cdata	s;
 	RETCODE		ret;
 	ConnectionClass	*conn;
+	int		conn_cs_count = 0;
 	BindInfoClass	*bookmark;
 	QResultClass	*res;
 
@@ -2945,9 +2982,19 @@ PGAPI_BulkOperations(HSTMT hstmt, SQLSMALLINT operationX)
 	}
 
 	s.auto_commit_needed = FALSE;
+	/* hold the connection lock while autocommit is off, see PGAPI_SetPos() */
+	conn = SC_get_conn(s.stmt);
+	ENTER_INNER_CONN_CS(conn, conn_cs_count);
 	if (SQL_FETCH_BY_BOOKMARK != s.operation)
 	{
-		conn = SC_get_conn(s.stmt);
+		if (NULL != conn->need_data_autocommit_stmt &&
+		    conn->need_data_autocommit_stmt != s.stmt)
+		{
+			LEAVE_INNER_CONN_CS(conn_cs_count, conn);
+			SC_set_error(s.stmt, STMT_SEQUENCE_ERROR,
+						 NEED_DATA_AUTOCOMMIT_MSG, func);
+			return SQL_ERROR;
+		}
 		if (s.auto_commit_needed = (char) CC_does_autocommit(conn), s.auto_commit_needed)
 		{
 			/*
@@ -2959,6 +3006,7 @@ PGAPI_BulkOperations(HSTMT hstmt, SQLSMALLINT operationX)
 			{
 				CC_set_autocommit(conn, TRUE);
 				s.auto_commit_needed = FALSE;
+				LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 				SC_set_error(s.stmt, STMT_EXEC_ERROR, "Could not commit before the bulk operation", func);
 				return SQL_ERROR;
 			}
@@ -2973,5 +3021,6 @@ PGAPI_BulkOperations(HSTMT hstmt, SQLSMALLINT operationX)
 		s.need_data_callback = FALSE;
 		ret = bulk_ope_callback(SQL_SUCCESS, &s);
 	}
+	LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 	return ret;
 }

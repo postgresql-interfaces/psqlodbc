@@ -1,0 +1,9 @@
+connected
+200 of 200 rows reported as inserted
+the statement of the other thread failed as expected
+Result set:
+200
+the query of the other thread completed during SQL_NEED_DATA
+Result set:
+data at execution
+disconnecting

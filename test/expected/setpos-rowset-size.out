@@ -1,0 +1,15 @@
+connected
+fetched: 1 2
+SQLSetPos(0, SQL_REFRESH) succeeded
+fetched: 1 2
+SQLSetPos(0, SQL_ADD) succeeded
+ids in the table: 1 2 3 4 5 6 7 8 101 102
+SQLSetPos(3, SQL_ADD) failed
+HY107=Row value out of range
+ids in the table: 1 2 3 4 5 6 7 8 101 102
+fetched: 1 2
+SQLSetPos(0, SQL_UPDATE) succeeded
+ids in the table: 3 4 5 6 7 8 101 102 201 202
+SQLSetPos(0, SQL_DELETE) succeeded
+ids in the table: 3 4 5 6 7 8 101 102
+disconnecting

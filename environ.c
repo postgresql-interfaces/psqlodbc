@@ -229,8 +229,14 @@ ER_ReturnError(PG_ErrorInfo *pgerror,
 		return SQL_NO_DATA_FOUND;
 	error = pgerror;
 	msg = error->__error_message;
-	MYLOG(0, "entering status = %d, msg = #%s#\n", error->status, msg);
 	msglen = error->errsize;
+	/*
+	 * A long message is returned in pieces, one call for each, and the
+	 * piece returned is logged as szError. Logging all of the message in
+	 * each call would make the log grow with the square of its length.
+	 */
+	MYLOG(0, "entering status = %d, msglen = %u, RecNumber = %d\n",
+		  error->status, msglen, RecNumber);
 	/*
 	 *	Records are numbered from 1, and -1 is the request that
 	 *	PGAPI_GetDiagField() makes for SQL_DIAG_NUMBER. Any other
@@ -294,7 +300,11 @@ ER_ReturnError(PG_ErrorInfo *pgerror,
 		strncpy_null((char *) szSqlState, error->sqlstate, 6);
 
 	error->errpos = stapos + wrtlen;
-	MYLOG(0, "	     szSqlState = '%s',len=%d, szError='%s'\n", szSqlState, pcblen, szErrorMsg);
+	/* szErrorMsg holds a terminated string only if there was room */
+	MYLOG(0, "	     szSqlState = '%s',len=%d, szError='%s'\n",
+		  szSqlState ? (char *) szSqlState : PRINT_NULL, pcblen,
+		  (szErrorMsg && cbErrorMsgMax > 0) ?
+		  (char *) szErrorMsg : PRINT_NULL);
 	if (wrtlen < pcblen)
 		return SQL_SUCCESS_WITH_INFO;
 	else
@@ -443,7 +453,11 @@ PGAPI_ConnectError(HDBC hdbc,
 		}
 	}
 
-	MYLOG(0, "	     szSqlState = '%s',len=" FORMAT_SSIZE_T ", szError='%s'\n", szSqlState ? (char *) szSqlState : PRINT_NULL, msglen, szErrorMsg ? (char *) szErrorMsg : PRINT_NULL);
+	/* szErrorMsg holds a terminated string only if there was room */
+	MYLOG(0, "	     szSqlState = '%s',len=" FORMAT_SSIZE_T ", szError='%s'\n",
+		  szSqlState ? (char *) szSqlState : PRINT_NULL, msglen,
+		  (szErrorMsg && cbErrorMsgMax > 0) ?
+		  (char *) szErrorMsg : PRINT_NULL);
 	if (once_again)
 	{
 		CC_set_errornumber(conn, status);

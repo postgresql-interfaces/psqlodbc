@@ -1,0 +1,6 @@
+plain: connected, database=[contrib_regression]
+plain, completed string: connected, database=[contrib_regression]
+braces: rejected
+IM002=[Microsoft][ODBC Driver Manager] Data source name not found and no default driver specified
+braces, completed string: rejected
+IM002=[Microsoft][ODBC Driver Manager] Data source name not found and no default driver specified

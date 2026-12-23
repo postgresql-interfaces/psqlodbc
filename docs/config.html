@@ -283,7 +283,13 @@ Though host, port, dbname, user, password, sslmode, keepalives_idle or
 keepalive_interval parameters can be set using this(pqopt) option, the use
 is not recommended because they are ordinarily set by other options.
 When some settings for those parameters conflict with other ordinary options,
-connections are rejected.<br />&nbsp;</li>
+connections are rejected.<br>
+When SSL Mode is not set the driver asks for <i>disable</i>, unless this
+option names a <i>service</i>, or PGSERVICE or PGSSLMODE is set in the
+environment to a value that is not empty. The sslmode is then left to
+libpq, so that the one set there is used (libpq's own default is
+<i>prefer</i>), and an sslmode in this option goes to libpq without being
+rejected as a conflict.<br />&nbsp;</li>
 </ul>
 
 <h2>Global settings Dialog Box</h2>
@@ -353,12 +359,19 @@ value may contain <code>;</code>, <code>=</code> and spaces. For example
 <li><b>Percent-encoding:</b> outside of braces the value is URL-decoded, so a
 space can be written as <code>+</code> or <code>%20</code>, and an arbitrary
 byte as <code>%<i>XX</i></code> (two hex digits). For example
-<b>PWD=pass+word</b> or <b>PWD=pass%20word</b>.
+<b>PWD=pass+word</b> or <b>PWD=pass%20word</b>. A value cannot contain a NUL
+byte: <code>%00</code> is not decoded and stays in the value as it is.
 <br />&nbsp;</li>
 </ul>
 
 <p>A backslash (<code>\</code>) has <b>no special meaning</b> in the
 psqlODBC connection string itself; it is passed through literally.</p>
+
+<p>Blanks before and after a keyword are ignored:
+<b>DSN=mydsn; SSLmode=verify-full</b> and
+<b>DSN=mydsn;SSLmode =verify-full</b> both set <b>SSLmode</b>. Blanks in a
+value are a part of the value, so do not put one after the
+<code>=</code>.</p>
 
 <h3>2. The Libpq parameters (pqopt) value</h3>
 

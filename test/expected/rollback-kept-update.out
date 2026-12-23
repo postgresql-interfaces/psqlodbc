@@ -1,0 +1,30 @@
+** UseDeclareFetch=1;Fetch=4 **
+connected
+row 2: id=2 name=kept 2b
+row 3: id=3 name=kept 3
+row 4: id=4 name=name 4
+row 2: id=2 name=final 2
+row 3: id=3 name=final 3
+row 4: id=4 name=final 4
+Result set:
+1	name 1
+2	final 2
+3	final 3
+4	final 4
+5	name 5
+disconnecting
+** UseDeclareFetch=0 **
+connected
+row 2: id=2 name=kept 2b
+row 3: id=3 name=kept 3
+row 4: id=4 name=name 4
+row 2: id=2 name=final 2
+row 3: id=3 name=final 3
+row 4: id=4 name=final 4
+Result set:
+1	name 1
+2	final 2
+3	final 3
+4	final 4
+5	name 5
+disconnecting

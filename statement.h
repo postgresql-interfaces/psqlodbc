@@ -247,7 +247,12 @@ struct StatementClass_
 						 * handle multiple calls */
 	SQLLEN		last_fetch_count;	/* number of rows retrieved in
 						 * last fetch/extended fetch */
-	int		lobj_fd;		/* fd of the current large object */
+	int		lobj_fd;		/* >= 0 while a large object is read or
+						 * written in pieces and its in-line
+						 * transaction is to be ended. It is
+						 * not an open descriptor: a descriptor
+						 * is closed in the call that opens
+						 * it, see convert_lo() */
 
 	char	   *statement;		/* if non--null pointer to the SQL
 					 * statement that has been executed */
@@ -295,6 +300,8 @@ struct StatementClass_
 	 */
 	SQLSMALLINT	*described_ctype;
 	int		described_ctype_count;
+	/* described_ctype belongs to a later result than the first */
+	BOOL		described_later_result;
 	char		*plan_name;
 	UInt4		name_serial;	/* names _PLANn and SQL_CURn; see CC_get_name_serial() */
 
@@ -339,6 +346,20 @@ struct StatementClass_
 	/* SQL_NEED_DATA Callback list */
 	StatementClass	*execute_delegate;
 	StatementClass	*execute_parent;
+	/*
+	 * Set in a statement that the driver allocates for its own query during
+	 * a call on another statement. It points to that other statement, which
+	 * holds the connection lock for the rollback state of the call (see
+	 * SetStatementSvp()).
+	 */
+	StatementClass	*rb_owner;
+	/*
+	 * TRUE from StartRollbackState() until DiscardStatementSvp() ends the
+	 * call, or until cancel_data_at_exec(). SetStatementSvp() gives the
+	 * connection lock to the rb_owner of a statement only while this is
+	 * TRUE for the rb_owner.
+	 */
+	po_ind_t	in_rb_call;
 	/*
 	 * TRUE while a statement in the execute_delegate chain under this
 	 * one is STMT_EXECUTING. Written by SC_SetExecuting() and read by
@@ -396,6 +417,7 @@ QResultClass *SC_get_lastres(StatementClass *stmt);
 #define	SC_set_checked_hasoids(a, b)	((a)->parse_status |= (STMT_PARSED_OIDS | (b ? STMT_FOUND_KEY : 0)))
 #define	SC_checked_hasoids(a)	(0 != ((a)->parse_status & STMT_PARSED_OIDS))
 #define	SC_set_delegate(p, c) ((p)->execute_delegate = c, (c)->execute_parent = p)
+#define	SC_set_rb_owner(s, o)	((s)->rb_owner = (o))
 
 #define	SC_is_updatable(s)	(0 < ((s)->updatable))
 #define	SC_reset_updatable(s)	((s)->updatable = -1)
@@ -546,8 +568,14 @@ RETCODE		SC_initialize_and_recycle(StatementClass *self);
 void		SC_initialize_cols_info(StatementClass *self, BOOL DCdestroy, BOOL parseReset);
 void		SC_reset_result_for_rerun(StatementClass *self);
 void		SC_set_described_ctype(StatementClass *self, int col, SQLSMALLINT ctype);
+void		SC_set_expected_ctype(StatementClass *self, int col,
+					  SQLSMALLINT ctype);
 SQLSMALLINT	SC_get_described_ctype(const StatementClass *self, int col);
 void		SC_clear_described_ctype(StatementClass *self);
+SQLSMALLINT	*SC_take_described_ctype(StatementClass *self,
+					const SQLCHAR *text, SQLINTEGER len, int *count);
+void		SC_put_described_ctype(StatementClass *self,
+					SQLSMALLINT *ctype, int count);
 /*
  * A name argument of a catalog function. The function sets name, len and
  * catalog; SC_fold_catalog_names() sets the other members.

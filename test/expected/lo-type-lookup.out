@@ -1,0 +1,41 @@
+connected
+disconnecting
+connected
+disconnecting
+connected
+disconnecting
+connected
+disconnecting
+connected
+
+no type named lo
+Result set:
+stored	large_objects
+Meeting moved to Friday 10:00	0
+
+lo in the temporary schema of another session
+Result set:
+stored	large_objects
+Meeting moved to Friday 10:00	0
+
+lo in the search_path, a domain over integer
+Result set:
+stored	large_objects
+Meeting moved to Friday 10:00	0
+
+lo outside the search_path, an enum
+read back: the value stored
+
+lo of the lo extension, created by a user who is not the owner
+read back: refused with 07006
+
+lo of the lo extension, outside the search_path
+read back: kept in a large object
+
+lo in the search_path, a domain over oid
+read back: kept in a large object
+disconnecting
+connected
+disconnecting
+connected
+disconnecting

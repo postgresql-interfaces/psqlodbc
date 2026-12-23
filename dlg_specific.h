@@ -328,6 +328,11 @@ void		getDSNinfo(ConnInfo *ci, const char *configDrvrname);
 void		makeConnectString(char *connect_string, size_t bufsize, const ConnInfo *ci, UWORD, int ccsc);
 void		encode(const pgNAME, char *out, int outlen);
 BOOL		get_DSN_or_Driver(ConnInfo *ci, const char *attribute, const char *value);
+void		copy_setting(ConnInfo *ci, char *field, size_t size,
+						 const char *value, UInt4 bit);
+#define COPY_SETTING(ci, field, value, bit) \
+	copy_setting(ci, (ci)->field, sizeof((ci)->field), value, bit)
+const char *too_long_setting(const ConnInfo *ci);
 BOOL		copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value);
 BOOL		is_known_conn_keyword(const char *keyword, size_t keylen);
 int	getDriverNameFromDSN(const char *dsn, char *driver_name, int namelen);

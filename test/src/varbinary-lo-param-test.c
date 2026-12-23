@@ -3,10 +3,9 @@
  * column is a large object ("lo" domain over oid) must be stored as a large
  * object, both with data at execution and with a plain bound buffer, when
  * the driver does not use server-side prepare. A bytea target must keep
- * working. A bound buffer for an oid target is stored as a large object, as
- * for SQL_LONGVARBINARY, and a data at execution value for one must fail
- * rather than store oid 0. A statement whose parameter type the server
- * cannot determine must run.
+ * working. A value for an oid target is stored as a large object, as for
+ * SQL_LONGVARBINARY, from a bound buffer and with data at execution. A
+ * statement whose parameter type the server cannot determine must run.
  *
  * GitHub issue #262.
  */
@@ -403,8 +402,9 @@ main(int argc, char **argv)
 	insert_varbinary(hstmt,
 		"INSERT INTO varbinlo (id, ba) VALUES (4, ?)", 0, 0);
 	/*
-	 * An oid target: data at execution fails, a bound buffer is stored as
-	 * a large object because lo is a domain over oid.
+	 * An oid target: the value sent at execution and the value in a bound
+	 * buffer are both stored as large objects because lo is a domain over
+	 * oid.
 	 */
 	insert_varbinary(hstmt,
 		"INSERT INTO varbinlo (id, o) VALUES (5, ?)", 1, 1);

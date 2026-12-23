@@ -271,6 +271,7 @@ PGAPI_FreeStmt(HSTMT hstmt,
 		if (conn)
 		{
 			QResultClass	*res;
+			int		func_cs_count = 0;
 
 			if (STMT_EXECUTING == stmt->status)
 			{
@@ -291,9 +292,12 @@ PGAPI_FreeStmt(HSTMT hstmt,
 				QR_Destructor(stmt->parsed);
 				stmt->parsed = NULL;
 			}
+			/* see SC_set_Result() about the lock */
+			ENTER_INNER_CONN_CS(conn, func_cs_count);
 			res = SC_get_Result(stmt);
 			QR_Destructor(res);
 			SC_init_Result(stmt);
+			CLEANUP_FUNC_CONN_CS(func_cs_count, conn);
 			SC_abandon_lo(stmt);
 			if (!CC_remove_statement(conn, stmt))
 			{
@@ -446,6 +450,7 @@ SC_Constructor(ConnectionClass *conn)
 		INIT_NAME(rv->cursor_name);
 		rv->described_ctype = NULL;
 		rv->described_ctype_count = 0;
+		rv->described_later_result = FALSE;
 
 		/* Parse Stuff */
 		rv->ti = NULL;
@@ -475,6 +480,8 @@ SC_Constructor(ConnectionClass *conn)
 		rv->stmt_time = 0;
 		rv->execute_delegate = NULL;
 		rv->execute_parent = NULL;
+		rv->rb_owner = NULL;
+		rv->in_rb_call = FALSE;
 		rv->delegate_executing = FALSE;
 		rv->allocated_callbacks = 0;
 		rv->num_callbacks = 0;
@@ -571,8 +578,19 @@ SC_set_Result(StatementClass *self, QResultClass *first)
 	if (first != self->rhold.first)
 	{
 		QResultClass *last = NULL, *res;
+		ConnectionClass	*conn = SC_get_conn(self);
+		int	func_cs_count = 0;
 
 		MYLOG(0, "(%p, %p)\n", self, first);
+		/*
+		 * The thread that ends a transaction reads the results of every
+		 * statement of the connection under the connection's cs, see
+		 * CC_close_eof_cursors(). Hold that cs here until the results
+		 * are destroyed and the statement points to the new ones.
+		 * Otherwise that thread can read a result that is freed here.
+		 */
+		if (conn)
+			ENTER_INNER_CONN_CS(conn, func_cs_count);
 		QR_Destructor(self->parsed);
 		self->parsed = NULL;
 		QR_Destructor(self->rhold.first);
@@ -581,6 +599,7 @@ SC_set_Result(StatementClass *self, QResultClass *first)
 		self->curres = first;
 		self->rhold.first = first;
 		self->rhold.last = last;
+		CLEANUP_FUNC_CONN_CS(func_cs_count, conn);
 	}
 }
 
@@ -589,12 +608,19 @@ SC_set_ResultHold(StatementClass *self, QResultHold rhold)
 {
 	if (rhold.first != self->rhold.first)
 	{
+		ConnectionClass	*conn = SC_get_conn(self);
+		int	func_cs_count = 0;
+
 		MYLOG(0, "(%p, {%p, %p})\n", self, rhold.first, rhold.last);
+		/* see SC_set_Result() about the lock */
+		if (conn)
+			ENTER_INNER_CONN_CS(conn, func_cs_count);
 		QR_Destructor(self->parsed);
 		self->parsed = NULL;
 		QR_Destructor(self->rhold.first);
 		self->curres = rhold.first;
 		self->rhold = rhold;
+		CLEANUP_FUNC_CONN_CS(func_cs_count, conn);
 	}
 	else if (rhold.last != self->rhold.last)
 	{
@@ -614,8 +640,34 @@ SC_free_params(StatementClass *self, char option)
 {
 	if (option != STMT_FREE_PARAMS_DATA_AT_EXEC_ONLY)
 	{
+		IPDFields	*ipdopts = SC_get_IPDF(self);
+
 		APD_free_params(SC_get_APDF(self), option);
-		IPD_free_params(SC_get_IPDF(self), option);
+		if (STMT_FREE_PARAMS_ALL == option &&
+		    NOT_YET_PREPARED != self->prepared)
+		{
+			int	i;
+
+			/*
+			 * The statement stays prepared and is not described
+			 * again, so the IPD records must keep the parameter types
+			 * the server described. Otherwise the next execution takes
+			 * the types from the SQL types of the new bindings, and
+			 * those may not be the types of the plan. An example is
+			 * bytea for an lo parameter: the plan reads 4 bytes of
+			 * binary data as an oid. Only the fields that the
+			 * application has bound are reset.
+			 */
+			for (i = ipdopts->allocated; i > 0; i--)
+				reset_a_iparameter_binding(ipdopts, i);
+			/*
+			 * The records are kept, but the application must see a
+			 * count of zero: SQL_DESC_COUNT reports desc_count.
+			 */
+			ipdopts->desc_count = 0;
+		}
+		else
+			IPD_free_params(ipdopts, option);
 	}
 	PDATA_free_params(SC_get_PDTI(self), option);
 	self->data_at_exec = -1;
@@ -748,11 +800,41 @@ SC_set_prepared(StatementClass *stmt, int prepared)
 
 /*
  * Record the default C type that SQLDescribeCol or SQLColAttribute
- * reported for result column col (0-based). If the array can't grow, the
+ * reported for result column col (0-based). If the array cannot grow, the
  * column stays unrecorded and its fetches are not checked.
+ *
+ * A column bound as SQL_C_DEFAULT keeps the type in its binding too. The
+ * binding stays in effect after the statement forgets its record, see
+ * SC_clear_described_ctype(). A column that is described first and bound
+ * later gets the type from binding_described_ctype(). A column that is
+ * bound first gets the type here, from its first description. A later
+ * description does not replace the type, because the buffer is the same
+ * one.
  */
 void
 SC_set_described_ctype(StatementClass *self, int col, SQLSMALLINT ctype)
+{
+	ARDFields	*opts;
+
+	if (col < 0)
+		return;
+	opts = SC_get_ARDF(self);
+	if (col < opts->allocated && NULL != opts->bindings &&
+	    NULL != opts->bindings[col].buffer &&
+	    SQL_C_DEFAULT == opts->bindings[col].returntype &&
+	    0 == opts->bindings[col].described_ctype)
+		opts->bindings[col].described_ctype = ctype;
+	SC_set_expected_ctype(self, col, ctype);
+}
+
+/*
+ * Record ctype as the default C type that a fetch must use for result
+ * column col (0-based). SC_set_described_ctype() records it in the
+ * same way and also stores it in the column's binding. This function
+ * leaves the binding as it is.
+ */
+void
+SC_set_expected_ctype(StatementClass *self, int col, SQLSMALLINT ctype)
 {
 	if (col < 0)
 		return;
@@ -797,6 +879,60 @@ SC_clear_described_ctype(StatementClass *self)
 		self->described_ctype = NULL;
 	}
 	self->described_ctype_count = 0;
+}
+
+/*
+ * Take the default C types recorded by SC_set_described_ctype() out of
+ * self and return them. text, of length len or SQL_NTS, is the statement
+ * text that is to replace the text of self. The types are taken only when
+ * the two texts are equal. The caller then calls SC_initialize_stmts(),
+ * which forgets the types that are left in self. The caller then gives
+ * back the types that it took, with SC_put_described_ctype().
+ *
+ * An application can size an SQLGetData buffer for SQL_C_DEFAULT from the
+ * description of an earlier execution of the same text. It can do the
+ * same when SQLExecute() runs a prepared statement again. The types are
+ * kept so that a column whose type changed between the two executions is
+ * not written into that buffer.
+ *
+ * C types recorded for a result after the first are not taken,
+ * because the first result can have other columns.
+ */
+SQLSMALLINT *
+SC_take_described_ctype(StatementClass *self, const SQLCHAR *text,
+		SQLINTEGER len, int *count)
+{
+	SQLSMALLINT	*ctype;
+	size_t		length;
+
+	*count = 0;
+	if (self->described_later_result ||
+		NULL == self->statement || NULL == text)
+		return NULL;
+	if (SQL_NTS == len)
+		length = strlen((const char *) text);
+	else if (len >= 0)
+		length = len;
+	else
+		return NULL;
+	if (strlen(self->statement) != length ||
+		0 != memcmp(self->statement, text, length))
+		return NULL;
+	ctype = self->described_ctype;
+	*count = self->described_ctype_count;
+	self->described_ctype = NULL;
+	self->described_ctype_count = 0;
+	return ctype;
+}
+
+/* Give self the C types SC_take_described_ctype() took. */
+void
+SC_put_described_ctype(StatementClass *self, SQLSMALLINT *ctype,
+		int count)
+{
+	SC_clear_described_ctype(self);
+	self->described_ctype = ctype;
+	self->described_ctype_count = count;
 }
 
 /*
@@ -1015,6 +1151,7 @@ SC_initialize_stmts(StatementClass *self, BOOL initializeOriginal)
 			self->statement = NULL;
 		}
 		SC_clear_described_ctype(self);
+		self->described_later_result = FALSE;
 
 		/*
 		 * The parameter types the server described belong to the
@@ -1048,6 +1185,17 @@ SC_initialize_stmts(StatementClass *self, BOOL initializeOriginal)
 		 */
 		SC_initialize_cols_info(self, TRUE, TRUE);
 		self->from_pos = self->where_pos = -1;
+
+		/*
+		 * self->parsed is the result of describing the statement text
+		 * that this function frees. A statement that the application
+		 * abandons at SQL_NEED_DATA is described but never executed.
+		 * SC_recycle_statement() then returns early and does not free
+		 * self->parsed, and SC_describe() would report the columns of
+		 * the freed statement for the next one.
+		 */
+		QR_Destructor(self->parsed);
+		self->parsed = NULL;
 
 		self->prepare = NON_PREPARE_STATEMENT;
 		SC_set_prepared(self, NOT_YET_PREPARED);
@@ -1159,21 +1307,31 @@ SC_reset_result_for_rerun(StatementClass *self)
 		SC_set_Result(self, NULL);
 	else
 	{
+		ConnectionClass	*conn = SC_get_conn(self);
+		int	func_cs_count = 0;
+
+		/*
+		 * This closes the cursors and frees every result of the chain
+		 * but the first: see SC_set_Result() about the lock.
+		 */
+		if (conn)
+			ENTER_INNER_CONN_CS(conn, func_cs_count);
 		QR_reset_for_re_execute(res);
+		CLEANUP_FUNC_CONN_CS(func_cs_count, conn);
 		SC_set_Curres(self, NULL);
 	}
 }
 
 /*
- *	Give up the large object the statement is reading or writing.
- *	convert_lo() (and PGAPI_PutData()) begin an in-line transaction
- *	for it in autocommit mode and end that transaction only after the
- *	last piece has been read (or SQLParamData() is called). If the
+ *	Abandon the large object the statement is reading or writing.
+ *	In autocommit mode convert_lo() and PGAPI_PutData() begin an in-line
+ *	transaction for the large object. They end it only after the last
+ *	piece has been read, or when SQLParamData() is called. If the
  *	application abandons the statement before that, end the transaction
- *	here in the same way, otherwise the connection stays in a transaction
- *	nobody commits. Don't lo_close() the descriptor: the COMMIT closes it
- *	and, if another statement has ended the transaction in the meantime,
- *	it is already gone.
+ *	here in the same way. Otherwise the connection stays in a transaction
+ *	that is never committed. This function does not call lo_close(): the
+ *	descriptor is closed after each piece, because another statement may
+ *	end the transaction, and the descriptor with it, between two pieces.
  */
 static void
 SC_abandon_lo(StatementClass *self)
@@ -1204,6 +1362,7 @@ SC_recycle_statement(StatementClass *self)
 	ConnectionClass *conn;
 	QResultClass	*res;
 	BOOL	closed = TRUE;
+	int		func_cs_count = 0;
 
 	MYLOG(0, "entering self=%p\n", self);
 
@@ -1244,14 +1403,19 @@ SC_recycle_statement(StatementClass *self)
 
 	/*
 	 * Free any cursors before the parsed table/field information.
-	 * Closing a cursor talks to the server and the reply may start
-	 * rollback processing, which still needs this statement's table info.
+	 * Closing a cursor sends a command to the server, and the reply may
+	 * start rollback processing, which needs this statement's table info.
 	 *
 	 * In autocommit mode, closing the last cursor also commits. The
-	 * cursors are closed here, under the conditions of QR_close_result(),
-	 * because destroying the results closes them too but cannot report
-	 * that the commit failed.
+	 * cursors are closed here, under the same conditions as in
+	 * QR_close_result(). Destroying the results closes them too, but it
+	 * cannot report that the commit failed.
+	 *
+	 * The connection's cs is held from the first close until the results
+	 * are destroyed, for the reason SC_set_Result() gives: the thread
+	 * that ends a transaction closes the same cursors under that cs.
 	 */
+	ENTER_INNER_CONN_CS(conn, func_cs_count);
 	for (res = SC_get_Result(self); res; res = QR_nextr(res))
 	{
 		if (conn->pqconn &&
@@ -1261,6 +1425,7 @@ SC_recycle_statement(StatementClass *self)
 	}
 	if (SC_get_Result(self))
 		SC_set_Result(self, NULL);
+	CLEANUP_FUNC_CONN_CS(func_cs_count, conn);
 
 	switch (self->prepared)
 	{
@@ -1292,6 +1457,7 @@ MYLOG(DETAIL_LOG_LEVEL, "SC_clear_parse_status\n");
 	self->bind_row = 0;
 MYLOG(DETAIL_LOG_LEVEL, "statement=%p ommitted=0\n", self);
 	self->last_fetch_count = self->last_fetch_count_include_ommitted = 0;
+	self->save_rowset_size = -1;
 
 	self->__error_message = NULL;
 	self->__error_number = 0;
@@ -1713,6 +1879,7 @@ SC_create_errorinfo(const StatementClass *self, PG_ErrorInfo *pgerror_fail_safe)
 	BOOL		looponce, loopend;
 	char		msg[4096], *wmsg;
 	char		*ermsg = NULL, *sqlstate = NULL;
+	char		conn_sqlstate[sizeof(conn->sqlstate)];
 	PG_ErrorInfo	*pgerror;
 
 	if (self->pgerror)
@@ -1782,14 +1949,24 @@ SC_create_errorinfo(const StatementClass *self, PG_ErrorInfo *pgerror_fail_safe)
 	if (!self->ref_CC_error)
 		msgend = TRUE;
 
+	conn_sqlstate[0] = '\0';
 	if (conn && !msgend)
 	{
+		/*
+		 * The caller holds the statement's lock, not the connection's.
+		 * Another thread's call on the connection can replace and free
+		 * its message at the same time, so copy the message, and the
+		 * SQLSTATE that goes with it, under the lock that
+		 * CC_set_error() and CC_clear_error() take.
+		 */
+		CONNLOCK_ACQUIRE(conn);
 		if (!resmsg && (wmsg = CC_get_errormsg(conn)) && wmsg[0] != '\0')
 		{
 			pos = strlen(msg);
-			snprintf(&msg[pos], sizeof(msg) - pos,
-					 ";\n%s", CC_get_errormsg(conn));
+			snprintf(&msg[pos], sizeof(msg) - pos, ";\n%s", wmsg);
 		}
+		STRCPY_FIXED(conn_sqlstate, conn->sqlstate);
+		CONNLOCK_RELEASE(conn);
 
 		ermsg = msg;
 	}
@@ -1811,8 +1988,8 @@ SC_create_errorinfo(const StatementClass *self, PG_ErrorInfo *pgerror_fail_safe)
 		STRCPY_FIXED(pgerror->sqlstate, sqlstate);
 	else if (conn)
 	{
-		if (!msgend && conn->sqlstate[0])
-			STRCPY_FIXED(pgerror->sqlstate, conn->sqlstate);
+		if (!msgend && conn_sqlstate[0])
+			STRCPY_FIXED(pgerror->sqlstate, conn_sqlstate);
 		else
 		{
 			EnvironmentClass *env = (EnvironmentClass *) CC_get_env(conn);
@@ -2066,8 +2243,18 @@ SC_get_localtime(StatementClass *stmt)
 	return &(stmt->localtime);
 }
 
-RETCODE
-SC_fetch(StatementClass *self)
+/*
+ *	Move to the next row of the current result and make it the row that
+ *	SQLGetData() reads. With to_bindings the row is also stored into the
+ *	bound columns and the bound bookmark, which is what a fetch by the
+ *	application does. SC_execute() passes FALSE when it fetches the row
+ *	that holds the output parameters of a procedure call. The driver
+ *	does that fetch itself; the application did not ask for it. The
+ *	column bindings may be left from an earlier statement on the handle
+ *	and sized for its columns, so the row must not be stored into them.
+ */
+static RETCODE
+SC_fetch_row(StatementClass *self, BOOL to_bindings)
 {
 	CSTR func = "SC_fetch";
 	QResultClass *res = SC_get_Curres(self);
@@ -2122,12 +2309,33 @@ MYLOG(DETAIL_LOG_LEVEL, "entering statement=%p res=%p ommitted=0\n", self, res);
 			MYLOG(0, "**** : end_tuples\n");
 			if (QR_get_cursor(res) &&
 			    SQL_CURSOR_FORWARD_ONLY == self->options.cursor_type &&
-			    QR_once_reached_eof(res) &&
-			    !QR_close(res))
+			    QR_once_reached_eof(res))
 			{
-				/* closing the cursor also ended the transaction, and that failed */
-				SC_set_errorinfo(self, res, 1);
-				return SQL_ERROR;
+				ConnectionClass	*conn = SC_get_conn(self);
+				int	func_cs_count = 0;
+				BOOL	closed;
+
+				/*
+				 * A commit on another thread can close this cursor too
+				 * (CC_close_eof_cursors()). It does so under the
+				 * connection's cs, so close the cursor under that cs.
+				 * QR_close() then tests again whether the result has a
+				 * cursor, and does not close one twice.
+				 */
+				ENTER_INNER_CONN_CS(conn, func_cs_count);
+				closed = QR_close(res);
+				CLEANUP_FUNC_CONN_CS(func_cs_count, conn);
+				if (!closed)
+				{
+					/*
+					 * QR_close() returns FALSE when it cannot allocate
+					 * memory. In autocommit mode it sends a commit when
+					 * it closes the last cursor, and it also returns
+					 * FALSE when that commit fails.
+					 */
+					SC_set_errorinfo(self, res, 1);
+					return SQL_ERROR;
+				}
 			}
 			return SQL_NO_DATA_FOUND;
 		}
@@ -2182,7 +2390,7 @@ MYLOG(DETAIL_LOG_LEVEL, "stmt=%p ommitted++\n", self);
 	 * than 1, and an application can use row or column wise binding, use
 	 * the code in copy_and_convert_field() to handle that.
 	 */
-	if ((bookmark = opts->bookmark) && bookmark->buffer)
+	if (to_bindings && (bookmark = opts->bookmark) && bookmark->buffer)
 	{
 		SC_set_current_col(self, -1);
 		if (COPY_RESULT_TRUNCATED ==
@@ -2210,7 +2418,7 @@ MYLOG(DETAIL_LOG_LEVEL, "stmt=%p ommitted++\n", self);
 		/* reset for SQLGetData */
 		GETDATA_RESET(gdata->gdata[lf]);
 
-		if (NULL == opts->bindings)
+		if (!to_bindings || NULL == opts->bindings)
 			continue;
 		if (opts->bindings[lf].buffer != NULL)
 		{
@@ -2254,11 +2462,20 @@ MYLOG(DETAIL_LOG_LEVEL, "curt=" FORMAT_LEN "\n", curt);
 					break;
 
 				case COPY_RESULT_TRUNCATED:
-					SC_set_error(self, STMT_TRUNCATED, "Fetched item was truncated.", func);
 					MYLOG(DETAIL_LOG_LEVEL, "The %dth item was truncated\n", lf + 1);
 					MYLOG(DETAIL_LOG_LEVEL, "The buffer size = " FORMAT_LEN, opts->bindings[lf].buflen);
 					MYLOG(DETAIL_LOG_LEVEL, " and the value is '%s'\n", value);
-					result = SQL_SUCCESS_WITH_INFO;
+					/*
+					 * A truncation is only a warning. It must not replace
+					 * the error of an earlier column of this row, whose
+					 * buffer was not filled.
+					 */
+					if (SQL_ERROR != result)
+					{
+						SC_set_error(self, STMT_TRUNCATED,
+									 "Fetched item was truncated.", func);
+						result = SQL_SUCCESS_WITH_INFO;
+					}
 					break;
 
 				case COPY_INVALID_STRING_CONVERSION:    /* invalid string */
@@ -2289,6 +2506,12 @@ MYLOG(DETAIL_LOG_LEVEL, "curt=" FORMAT_LEN "\n", curt);
 	}
 
 	return result;
+}
+
+RETCODE
+SC_fetch(StatementClass *self)
+{
+	return SC_fetch_row(self, TRUE);
 }
 
 
@@ -2381,6 +2604,32 @@ SC_execute(StatementClass *self)
 		MYLOG(0, "problem with connection\n");
 		goto cleanup;
 	}
+	/*
+	 * Another statement's SQLSetPos or SQLBulkOperations has switched
+	 * autocommit off and waits for data. This statement would run in
+	 * that operation's transaction while the application believes it is
+	 * in autocommit mode, and be rolled back with the operation.
+	 */
+	if (self->external && NULL != conn->need_data_autocommit_stmt &&
+	    conn->need_data_autocommit_stmt != self)
+	{
+		SC_set_error(self, STMT_SEQUENCE_ERROR, NEED_DATA_AUTOCOMMIT_MSG,
+					 func);
+		goto cleanup;
+	}
+#ifdef	_HANDLE_ENLIST_IN_DTC_
+	/*
+	 * MSDTC has aborted the transaction that the connection is enlisted
+	 * in. The application's next statements belong to that transaction.
+	 * Refuse them: without that transaction, each one would run and be
+	 * committed separately.
+	 */
+	if (CC_is_dtc_aborted(conn))
+	{
+		SC_set_error(self, STMT_EXEC_ERROR, DTC_ABORTED_ERRMSG, func);
+		goto cleanup;
+	}
+#endif /* _HANDLE_ENLIST_IN_DTC_ */
 	is_in_trans = CC_is_in_trans(conn);
 	if ((useCursor = SC_is_fetchcursor(self)))
 	{
@@ -2442,6 +2691,18 @@ SC_execute(StatementClass *self)
 		MYLOG(0, "   about to begin a transaction on statement = %p\n", self);
 		qflag |= GO_INTO_TRANSACTION;
 	}
+	/*
+	 * A statement with an execute_parent does the write for an SQLSetPos
+	 * or SQLBulkOperations call on the application's statement. It
+	 * belongs to that statement's transaction. RequestStart() begins the
+	 * transaction when the extended protocol is used. A plain query must
+	 * begin it as well. Otherwise the server commits the write at once
+	 * though autocommit is off, and neither the operation nor the
+	 * application can roll the write back.
+	 */
+	else if (NULL != self->execute_parent && !is_in_trans &&
+		 CC_loves_visible_trans(conn))
+		qflag |= GO_INTO_TRANSACTION;
 
 	SC_apply_query_timeout(self);
 
@@ -2716,9 +2977,22 @@ MYLOG(DETAIL_LOG_LEVEL, "!!%p->miscinfo=%x res=%p\n", self, self->miscinfo, firs
 	}
 	else
 	{
-		/* Bad Error -- The error message will be in the Connection */
+		char	*cmsg = NULL;
+
+		/*
+		 * Bad Error -- The error message will be in the Connection.
+		 * LEAVE_INNER_CONN_CS() has released the connection's cs taken
+		 * for the query. Unless the call holds the cs for its rollback
+		 * state (lock_CC_for_rb), another thread can replace and free
+		 * the message. So copy the message under CONNLOCK, which
+		 * CC_set_error() takes to replace it, and work on the copy.
+		 */
+		CONNLOCK_ACQUIRE(conn);
+		if (CC_get_errormsg(conn))
+			cmsg = strdup(CC_get_errormsg(conn));
+		CONNLOCK_RELEASE(conn);
 		if (!conn->pqconn)
-			SC_set_error(self, STMT_BAD_ERROR, CC_get_errormsg(conn), func);
+			SC_set_error(self, STMT_BAD_ERROR, cmsg, func);
 		else if (self->statement_type == STMT_TYPE_CREATE)
 		{
 			SC_set_error(self, STMT_CREATE_TABLE_ERROR, "Error creating the table", func);
@@ -2740,9 +3014,10 @@ MYLOG(DETAIL_LOG_LEVEL, "!!%p->miscinfo=%x res=%p\n", self, self->miscinfo, firs
 		}
 		else
 		{
-			SC_set_error(self, STMT_EXEC_ERROR, CC_get_errormsg(conn), func);
+			SC_set_error(self, STMT_EXEC_ERROR, cmsg, func);
 		}
-
+		if (cmsg)
+			free(cmsg);
 	}
 	if (!SC_get_Result(self))
 		SC_set_ResultHold(self, rhold);
@@ -2768,7 +3043,8 @@ MYLOG(DETAIL_LOG_LEVEL, "!!%p->miscinfo=%x res=%p\n", self, self->miscinfo, firs
 
 			ipdopts = SC_get_IPDF(self);
 			self->bind_row = 0;
-			ret = SC_fetch(hstmt);
+			/* only position on the row, it is not the application's fetch */
+			ret = SC_fetch_row(self, FALSE);
 MYLOG(DETAIL_LOG_LEVEL, "!!SC_fetch return =%d\n", ret);
 			if (SQL_SUCCEEDED(ret))
 			{
@@ -2858,6 +3134,12 @@ MYLOG(DETAIL_LOG_LEVEL, "!!SC_fetch return =%d\n", ret);
 			QResultClass 	*last = NULL, *res;
 			BOOL			refcursor_found = FALSE;
 
+			/*
+			 * The results of the statement are replaced and freed
+			 * below: see SC_set_Result() about the lock. cleanup
+			 * releases it.
+			 */
+			ENTER_INNER_CONN_CS(conn, func_cs_count);
 			/* Iterate the columns in the result to look for refcursors */
 			numcols = QR_NumResultCols(rhold.first);
 			for (i = 0; i < numcols; i++)
@@ -3021,7 +3303,17 @@ RETCODE dequeueNeedDataCallback(RETCODE retcode, StatementClass *stmt)
 void	cancelNeedDataState(StatementClass *stmt)
 {
 	int	cnt = stmt->num_callbacks, i;
+	ConnectionClass	*conn = SC_get_conn(stmt);
 
+	/*
+	 * The callbacks that would switch autocommit back on are dropped, so
+	 * switch it here, as they do when they run with SQL_ERROR.
+	 */
+	if (conn && conn->need_data_autocommit_stmt == stmt)
+	{
+		conn->need_data_autocommit_stmt = NULL;
+		CC_set_autocommit(conn, TRUE);
+	}
 	stmt->num_callbacks = 0;
 	for (i = 0; i < cnt; i++)
 	{
@@ -3351,7 +3643,10 @@ MYLOG(DETAIL_LOG_LEVEL, "get_Result=%p %p\n", res, SC_get_Result(stmt));
 			QR_set_rstatus(res, PORES_FATAL_ERROR);
 			CC_set_error(conn, CONN_NOT_IMPLEMENTED_ERROR, "COPY ... FROM STDIN / TO STDOUT is not supported in ODBC", func);
 
+			/* see CC_log_error() about the lock */
+			CONNLOCK_ACQUIRE(conn);
 			QLOG(0, "PQexecXxxx error: - (%d) - %s\n", pgresstatus, CC_get_errormsg(conn));
+			CONNLOCK_RELEASE(conn);
 			break;
 		default:
 			/* skip the unexpected response if possible */
@@ -3359,7 +3654,10 @@ MYLOG(DETAIL_LOG_LEVEL, "get_Result=%p %p\n", res, SC_get_Result(stmt));
 			CC_set_error(conn, CONNECTION_BACKEND_CRAZY, "Unexpected protocol character from backend (send_query)", func);
 			CC_on_abort(conn, CONN_DEAD);
 
+			/* see CC_log_error() about the lock */
+			CONNLOCK_ACQUIRE(conn);
 			QLOG(0, "PQexecXxxx error: - (%d) - %s\n", pgresstatus, CC_get_errormsg(conn));
+			CONNLOCK_RELEASE(conn);
 			break;
 	}
 
@@ -3596,7 +3894,10 @@ ParseAndDescribeWithLibpq(StatementClass *stmt, const char *plan_name,
 			CC_set_error(conn, CONNECTION_BACKEND_CRAZY, "Unexpected result from PQdescribePrepared", func);
 			CC_on_abort(conn, CONN_DEAD);
 
+			/* see CC_log_error() about the lock */
+			CONNLOCK_ACQUIRE(conn);
 			MYLOG(0, "PQdescribePrepared: error - %s\n", CC_get_errormsg(conn));
+			CONNLOCK_RELEASE(conn);
 			goto cleanup;
 	}
 

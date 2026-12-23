@@ -8,6 +8,12 @@
  * shown deterministically: this is a stress test that checks the calls
  * work and agree while they contend for the handle.  The old code passes
  * it too unless the freed memory is trapped (a sanitizer or page heap).
+ *
+ * A statement's record can also end with the connection's error message,
+ * which a call on the connection frees under the connection's locks, not
+ * the statement's.  The last run reads such records while another thread
+ * keeps replacing that message.  A read of a freed message shows there
+ * without a sanitizer, as a record that ends with something else.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,8 +154,48 @@ reader(void *arg)
 	THREAD_RETURN;
 }
 
+/*
+ * An error set on the connection marks every statement of the connection.
+ * The record of a marked statement is its own message, then ";\n" and the
+ * connection's message.  Fail the statement repeatedly, which does not
+ * need a round trip to the server.  Read its record while the worker
+ * keeps clearing and setting the connection's error.  The record must be
+ * the statement's message, alone or followed by the whole connection
+ * message.  It must not end with bytes of a message that the worker has
+ * freed.
+ */
+#define STMT_MSG "Unknown statement option (Get)"
+#define CONN_MSG "Unknown connect option (Get)"
+
+static THREAD_FUNC
+stmt_conn_reader(void *arg)
+{
+	SQLCHAR		sqlstate[6];
+	SQLCHAR		msg[256];
+	SQLINTEGER	native;
+	SQLINTEGER	value;
+	SQLSMALLINT	len;
+	SQLRETURN	rc;
+
+	while (!done)
+	{
+		SQLGetStmtAttr(hstmt, 99999, &value, sizeof(value), NULL);
+		rc = SQLGetDiagRec(SQL_HANDLE_STMT, hstmt, 1, sqlstate, &native,
+						   msg, sizeof(msg), &len);
+		if (!SQL_SUCCEEDED(rc) ||
+			(0 != strcmp((char *) msg, STMT_MSG) &&
+			 0 != strcmp((char *) msg, STMT_MSG ";\n" CONN_MSG)))
+		{
+			if (0 == reader_bad++)
+				snprintf(first_bad, sizeof(first_bad), "rec %d", rc);
+		}
+	}
+	THREAD_RETURN;
+}
+
 static void
-run(const char *label, SQLSMALLINT htype, thread_func_t worker)
+run(const char *label, SQLSMALLINT htype, thread_func_t worker,
+	thread_func_t reader_func)
 {
 	thread_t	tw, tr;
 
@@ -174,7 +220,7 @@ run(const char *label, SQLSMALLINT htype, thread_func_t worker)
 
 		SQLGetConnectAttr(conn, 99999, &value, sizeof(value), NULL);
 	}
-	start_thread(&tr, reader, &htype);
+	start_thread(&tr, reader_func, &htype);
 	start_thread(&tw, worker, NULL);
 	join_thread(tw);
 	join_thread(tr);
@@ -193,8 +239,19 @@ main(int argc, char **argv)
 	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt);
 	CHECK_CONN_RESULT(rc, "failed to allocate stmt handle", conn);
 
-	run("statement", SQL_HANDLE_STMT, stmt_worker);
-	run("connection", SQL_HANDLE_DBC, conn_worker);
+	run("statement", SQL_HANDLE_STMT, stmt_worker, reader);
+	run("connection", SQL_HANDLE_DBC, conn_worker, reader);
+
+	/*
+	 * Allocate a new statement, which does not have a result. A
+	 * result's message goes into the statement's record, and the
+	 * record then leaves out the connection's message.
+	 */
+	SQLFreeHandle(SQL_HANDLE_STMT, hstmt);
+	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt);
+	CHECK_CONN_RESULT(rc, "failed to allocate stmt handle", conn);
+	run("statement with the connection's message", SQL_HANDLE_DBC,
+		conn_worker, stmt_conn_reader);
 
 	SQLFreeHandle(SQL_HANDLE_STMT, hstmt);
 	test_disconnect();

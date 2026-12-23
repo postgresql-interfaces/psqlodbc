@@ -1,0 +1,19 @@
+connected
+varbinary: inserted
+binary: inserted
+varbinary at exec: inserted
+varbinary of 300 bytes: inserted
+oid varbinary: inserted
+oid varbinary at exec: inserted
+oid binary at exec: inserted
+oid longvarbinary at exec: inserted
+Result set:
+varbinary	the 4 bytes sent
+binary	the 4 bytes sent
+varbinary at exec	the 4 bytes sent
+varbinary of 300 bytes	the 300 bytes sent
+oid varbinary	the 4 bytes sent
+oid varbinary at exec	the 4 bytes sent
+oid binary at exec	the 4 bytes sent
+oid longvarbinary at exec	the 4 bytes sent
+disconnecting

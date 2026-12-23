@@ -1,0 +1,3 @@
+connected
+Skipped, the test needs a 64-bit driver that converts wide characters with the C library
+disconnecting

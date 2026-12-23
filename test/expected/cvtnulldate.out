@@ -5,4 +5,33 @@ Result set:
 
 Result set:
 9999-12-31	0001-01-01
+block fetch of date as SQL_C_TYPE_DATE, BufferLength 24
+row 1: 2026-03-01
+row 2: 0000-00-00
+row 3: 0000-00-00
+row 4: 2026-03-04
+block fetch of date as SQL_C_TYPE_DATE, BufferLength 0
+row 1: 2026-03-01
+row 2: 0000-00-00
+row 3: 0000-00-00
+row 4: 2026-03-04
+block fetch of timestamp as SQL_C_TYPE_DATE, BufferLength 24
+row 1: 2026-03-01
+row 2: 0000-00-00
+row 3: 0000-00-00
+row 4: 2026-03-04
+block fetch of date as SQL_C_DEFAULT, BufferLength 24
+row 1: 2026-03-01
+row 2: 0000-00-00
+row 3: 0000-00-00
+row 4: 2026-03-04
+block fetch of timestamp as SQL_C_DEFAULT, BufferLength 64
+row 1: 2026-03-01
+row 2: 0000-00-00
+row 3: 0000-00-00
+row 4: 2026-03-04
+disconnecting
+connected
+described as INTEGER
+fetch failed, SQLSTATE=07006, bytes after the SQLINTEGER: untouched
 disconnecting

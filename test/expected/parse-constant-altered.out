@@ -1,0 +1,10 @@
+connected
+after a star, before ALTER TABLE: described as VARCHAR, fetch succeeded, bytes after the described size: untouched
+after a star, described before execution: described as VARCHAR, fetch failed, SQLSTATE=07006, bytes after the described size: untouched
+after a star, described after execution: described as GUID, fetch succeeded, bytes after the described size: untouched
+in a UNION, described before execution: described as VARCHAR, fetch failed, SQLSTATE=07006, bytes after the described size: untouched
+in a UNION, described after execution: described as INTEGER, fetch succeeded, bytes after the described size: untouched
+in a UNION, SQLColAttribute before execution: described as VARCHAR, fetch failed, SQLSTATE=07006, bytes after the described size: untouched
+in a UNION, SQLColAttribute after execution: described as INTEGER, fetch succeeded, bytes after the described size: untouched
+table column described before execution: described as INTEGER, fetch failed, SQLSTATE=07006, bytes after the SQLINTEGER: untouched
+disconnecting

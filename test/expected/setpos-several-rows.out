@@ -1,0 +1,75 @@
+-- Protocol=7.4-2
+connected
+
+SQL_DELETE, autocommit on
+SQLSetPos(SQL_DELETE) on row 1 failed
+diagnostic:
+HY000=the positioned statement changed more than one row, and the transaction was rolled back
+Result set:
+1	one
+2	two
+3	three
+
+SQL_UPDATE, autocommit on
+SQLSetPos(SQL_UPDATE) on row 1 failed
+diagnostic:
+HY000=the positioned statement changed more than one row, and the transaction was rolled back
+Result set:
+1	one
+2	two
+3	three
+
+SQL_DELETE, autocommit off
+SQLSetPos(SQL_DELETE) on row 1 failed
+diagnostic:
+HY000=the positioned statement changed more than one row and was rolled back
+commit
+Result set:
+1	one
+2	two
+3	three
+4	four
+
+SQL_UPDATE, autocommit off
+SQLSetPos(SQL_UPDATE) on row 1 failed
+diagnostic:
+HY000=the positioned statement changed more than one row and was rolled back
+commit
+Result set:
+1	one
+2	two
+3	three
+4	four
+disconnecting
+
+-- Protocol=7.4-0
+connected
+
+SQL_DELETE, autocommit on
+SQLSetPos(SQL_DELETE) on row 1 failed
+diagnostic:
+HY000=the positioned statement changed more than one row, and the transaction was rolled back
+Result set:
+1	one
+2	two
+3	three
+
+SQL_UPDATE, autocommit on
+SQLSetPos(SQL_UPDATE) on row 1 failed
+diagnostic:
+HY000=the positioned statement changed more than one row, and the transaction was rolled back
+Result set:
+1	one
+2	two
+3	three
+
+SQL_DELETE, autocommit off
+SQLSetPos(SQL_DELETE) on row 1 failed
+diagnostic:
+HY000=the positioned statement changed more than one row, and the change is in the open transaction
+rollback
+Result set:
+1	one
+2	two
+3	three
+disconnecting

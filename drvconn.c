@@ -28,6 +28,7 @@
 #endif
 
 #include <string.h>
+#include <ctype.h>
 
 #ifdef WIN32
 #include <windowsx.h>
@@ -499,7 +500,7 @@ dconn_get_attributes(copyfunc func, const char *connect_string, ConnInfo *ci, in
 			*termp;
 	BOOL	eoftok;
 	BOOL	ambiguous = FALSE;
-	char	*equals, *delp;
+	char	*equals, *keyend, *delp;
 	char	*strtok_arg;
 #ifdef	HAVE_STRTOK_R
 	char	*last = NULL;
@@ -544,6 +545,18 @@ dconn_get_attributes(copyfunc func, const char *connect_string, ConnInfo *ci, in
 		*equals = '\0';
 		attribute = pair;		/* ex. DSN */
 		value = equals + 1;		/* ex. 'CEO co1' */
+		/*
+		 * Blanks around the keyword are not a part of it. Otherwise the
+		 * SSLmode of "DSN=x; SSLmode=verify-full" would not match a keyword
+		 * and would be ignored, and the connection would be made without
+		 * TLS. hide_password() trims the keyword in the same way.
+		 * Blanks in the value are kept.
+		 */
+		while (isspace((UCHAR) *attribute))
+			attribute++;
+		for (keyend = equals;
+			 keyend > attribute && isspace((UCHAR) keyend[-1]); keyend--)
+			keyend[-1] = '\0';
 		/*
 		 * Values enclosed with braces({}) can contain ; etc
 		 * We don't remove the braces here because

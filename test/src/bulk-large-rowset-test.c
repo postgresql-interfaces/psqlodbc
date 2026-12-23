@@ -1,13 +1,15 @@
 /*
  * Test SQLBulkOperations() on a rowset of more than 65536 rows. A row past
  * position 65535 must be added, and updated by bookmark, with the value bound
- * at its own position in the application's arrays. Its status, also for a
- * delete by bookmark, must be reported at that position.
+ * at its own position in the application's arrays. Its status must be
+ * reported at that position. The same is true for a delete by bookmark.
  *
- * Only position 0 and the last position, 65536, carry a value. The column is
- * SQL_IGNORE at all positions between them, and the driver skips a row
- * without a value to write, without a round trip to the server. A delete
- * has no such skip, so it sends one DELETE for each position.
+ * Only position 0 and the last position, 65536, have a value. The column is
+ * SQL_IGNORE at all positions between them. The driver does not send a
+ * statement to the server for a row without a value to write. A delete
+ * sends one DELETE for each position. The driver refuses to delete a row
+ * twice through the cursor, so for the delete the table has one row for
+ * each position.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,6 +91,23 @@ print_table(void)
 	SQLFreeHandle(SQL_HANDLE_STMT, hstmt);
 }
 
+/* Add the rows that make the table as long as the rowset */
+static void
+add_rows_between(void)
+{
+	SQLRETURN	rc;
+	HSTMT		hstmt = SQL_NULL_HSTMT;
+	char		sql[100];
+
+	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt);
+	CHECK_CONN_RESULT(rc, "failed to allocate stmt handle", conn);
+	snprintf(sql, sizeof(sql), "INSERT INTO bulk_large_rowset (val) "
+			 "SELECT 0 FROM generate_series(1, %d)", NUM_ROWS - 2);
+	rc = SQLExecDirect(hstmt, (SQLCHAR *) sql, SQL_NTS);
+	CHECK_STMT_RESULT(rc, "SQLExecDirect failed", hstmt);
+	SQLFreeHandle(SQL_HANDLE_STMT, hstmt);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -165,10 +184,17 @@ main(int argc, char **argv)
 	print_table();
 
 	/*
-	 * Delete the first row from position 0 and the second row from the last
-	 * position. The positions between them name the first row again, which
-	 * is gone by then: each of them finds no row to delete.
+	 * Add a row for each position between 0 and LAST, fetch the bookmarks
+	 * of all the rows, and delete every row from its own position.
 	 */
+	rc = SQLFreeStmt(hstmt, SQL_CLOSE);
+	CHECK_STMT_RESULT(rc, "SQLFreeStmt failed", hstmt);
+	add_rows_between();
+	rc = SQLExecDirect(hstmt, (SQLCHAR *)
+		"SELECT val FROM bulk_large_rowset ORDER BY id", SQL_NTS);
+	CHECK_STMT_RESULT(rc, "SQLExecDirect failed", hstmt);
+	rc = SQLFetchScroll(hstmt, SQL_FETCH_FIRST, 0);
+	CHECK_STMT_RESULT(rc, "SQLFetchScroll failed", hstmt);
 	set_values(0, 0);
 	rc = SQLBulkOperations(hstmt, SQL_DELETE_BY_BOOKMARK);
 	CHECK_STMT_RESULT(rc, "SQLBulkOperations SQL_DELETE_BY_BOOKMARK failed",

@@ -94,24 +94,68 @@ PGAPI_RowCount(HSTMT hstmt,
 }
 
 /*
- * A parsed description of a table column (one with a ti; the parser types
- * constants and expressions itself) comes from the catalog at parse time. Once the
- * statement has been executed, the column may have another type (the table
- * was altered, or the server reported something else), and buffers sized
- * from the parsed type would not fit the data. Drop such a description so
- * that the caller falls back to the executed result's.
+ * A parsed description comes from the statement's text and from the catalog
+ * information cached at parse time. Once the server has described or executed
+ * the statement, the column may have another type (the table was altered, or
+ * the server reported something else), and buffers sized from the parsed type
+ * would not fit the data. Clear FIELD_PARSED_OK for such a description, so
+ * that the caller uses the server's description.
+ *
+ * A field without a ti is a string constant. The parser gives it a type of its
+ * own, and the server does not report that type for it. So the two types cannot
+ * be compared for such a field. The default C types of the two types are
+ * compared instead: the description is kept if the column is stored as the
+ * same C type.
+ *
+ * A constant needs the check too. Its position depends on the number of columns
+ * that each star before it stands for. The parser takes that number from the
+ * cached column lists. So the field of the constant can be at the position of
+ * any column of the result. The server may also give the constant itself
+ * another type, in a UNION for example.
  */
 static FIELD_INFO *
 fi_if_still_valid(StatementClass *stmt, FIELD_INFO *fi, int col_idx)
 {
-	QResultClass	*res = SC_get_Curres(stmt);
+	QResultClass	*res = SC_get_ExecdOrParsed(stmt);
 
-	if (fi && fi->ti && res && col_idx >= 0 &&
+	if (fi && res && col_idx >= 0 &&
 	    col_idx < QR_NumPublicResultCols(res) &&
-	    0 != (fi->flag & FIELD_PARSED_OK) &&
-	    FI_type(fi) != QR_get_field_type(res, col_idx))
-		fi->flag &= ~FIELD_PARSED_OK;
+	    0 != (fi->flag & FIELD_PARSED_OK))
+	{
+		const ConnectionClass	*conn = SC_get_conn(stmt);
+		OID		type = QR_get_field_type(res, col_idx);
+
+		if (fi->ti ? FI_type(fi) != type :
+		    default_ctype(conn, FI_type(fi), fi->typmod) !=
+		    default_ctype(conn, type, QR_get_atttypmod(res, col_idx)))
+			fi->flag &= ~FIELD_PARSED_OK;
+	}
 	return fi;
+}
+
+/*
+ * Record the C type that an SQL_C_DEFAULT buffer for result column col is sized
+ * for, see SC_set_described_ctype(). It is the default C type of the type that
+ * the column is described with.
+ *
+ * That type is FI_type(fi) when the description comes from the parsed field fi,
+ * and the parameter type in any other case. FI_type() is the type that the
+ * server sends for the field, as in fi_if_still_valid(). The server sends a
+ * column of the lo domain as its base type, so the lo type is recorded as oid.
+ * The typmod is pgtype_atttypmod(), which the description uses too.
+ */
+static void
+record_described_ctype(StatementClass *stmt, int col, const FIELD_INFO *fi,
+		OID type)
+{
+	const ConnectionClass	*conn = SC_get_conn(stmt);
+
+	if (FI_is_applicable(fi))
+		type = FI_type(fi);
+	if (conn->lo_is_domain && conn->lobj_type == type)
+		type = PG_TYPE_OID;
+	SC_set_described_ctype(stmt, col,
+		default_ctype(conn, type, pgtype_atttypmod(stmt, col)));
 }
 
 static BOOL
@@ -154,7 +198,22 @@ MYLOG(DETAIL_LOG_LEVEL, "nfields=%d\n", irdflds->nfields);
 						fi->ti = ti;
 					if (!FI_is_applicable(fi)
 					    && 0 != (ti->flags & TI_COLATTRIBUTE))
-						fi->flag |= FIELD_COL_ATTRIBUTE;
+					{
+						/*
+						 * TI_COLATTRIBUTE says that ColAttSet() has built the
+						 * fields of this table. ColAttSet() skips a field for
+						 * which FI_is_applicable() is true, and it skipped
+						 * this field while the parsed description of the field
+						 * was valid. fi_if_still_valid() cleared
+						 * FIELD_PARSED_OK after that, and the field holds the
+						 * sizes of the parsed type. The field must not be used
+						 * as it is. Clear TI_COLATTRIBUTE so that ColAttSet()
+						 * builds the field from the result.
+						 */
+						ti->flags &= ~TI_COLATTRIBUTE;
+						ti = NULL;
+						getCOLIfromTI(func, NULL, stmt, reloid, &ti);
+					}
 				}
 				fi->basetype = QR_get_field_type(result, col_idx);
 				if (0 == fi->columntype)
@@ -391,10 +450,6 @@ MYLOG(DETAIL_LOG_LEVEL, "answering bookmark info\n");
 	    icol < QR_NumPublicResultCols(res) &&
 	    -2 == QR_get_fieldsize(res, icol))
 		unknown_sizes = UNKNOWNS_AS_LONGEST;
-	/* what an SQL_C_DEFAULT binding of this column is sized for */
-	if (res && icol < QR_NumPublicResultCols(res))
-		SC_set_described_ctype(stmt, icol,
-			default_ctype(conn, QR_get_field_type(res, icol), QR_get_atttypmod(res, icol)));
 
 	if (FI_is_applicable(fi))
 	{
@@ -424,6 +479,14 @@ MYLOG(DETAIL_LOG_LEVEL, "answering bookmark info\n");
 		column_size = pgtype_column_size(stmt, fieldtype, icol, unknown_sizes);
 		decimal_digits = pgtype_decimal_digits(stmt, fieldtype, icol);
 	}
+
+	/*
+	 * Record the C type that an SQL_C_DEFAULT buffer for this column is sized
+	 * for. Record it only when the call returns the SQL type: the reason is
+	 * given in PGAPI_ColAttributes().
+	 */
+	if (pfSqlType)
+		record_described_ctype(stmt, icol, fi, fieldtype);
 
 	MYLOG(0, "col %d fieldname = '%s'\n", icol, NULL_IF_NULL(col_name));
 	MYLOG(0, "col %d fieldtype = %d\n", icol, fieldtype);
@@ -709,10 +772,31 @@ MYLOG(DETAIL_LOG_LEVEL, "answering bookmark info\n");
 	    col_idx < QR_NumPublicResultCols(res) &&
 	    -2 == QR_get_fieldsize(res, col_idx))
 		unknown_sizes = UNKNOWNS_AS_LONGEST;
-	/* what an SQL_C_DEFAULT binding of this column is sized for */
-	if (res && col_idx >= 0 && col_idx < QR_NumPublicResultCols(res))
-		SC_set_described_ctype(stmt, col_idx,
-			default_ctype(conn, QR_get_field_type(res, col_idx), QR_get_atttypmod(res, col_idx)));
+	/*
+	 * A name, a table, nullability or updatability does not tell the
+	 * application the column's type, so the application cannot size a buffer
+	 * from any of them. A call for one of these fields does not record a C
+	 * type. A new record would replace the C type that the application was told
+	 * about and that it sized its SQL_C_DEFAULT buffer for.
+	 */
+	switch (fDescType)
+	{
+		case SQL_COLUMN_LABEL:
+		case SQL_DESC_NAME:
+		case SQL_DESC_NULLABLE:
+		case SQL_COLUMN_OWNER_NAME:
+		case SQL_COLUMN_QUALIFIER_NAME:
+		case SQL_COLUMN_TABLE_NAME:
+		case SQL_COLUMN_UPDATABLE:
+		case SQL_DESC_BASE_COLUMN_NAME:
+		case SQL_DESC_BASE_TABLE_NAME:
+		case SQL_DESC_UNNAMED:
+			break;
+		default:
+			if (col_idx >= 0)
+				record_described_ctype(stmt, col_idx, fi, field_type);
+			break;
+	}
 
 	column_size = (USE_FI(fi, unknown_sizes) && fi->column_size > 0) ? fi->column_size : pgtype_column_size(stmt, field_type, col_idx, unknown_sizes);
 	switch (fDescType)
@@ -1006,6 +1090,7 @@ PGAPI_GetData(HSTMT hstmt,
 	void	   *value = NULL;
 	RETCODE		result = SQL_SUCCESS;
 	char		get_bookmark = FALSE;
+	BOOL		continued = FALSE;
 	SQLSMALLINT	target_type;
 	int		precision = -1;
 	/*
@@ -1119,6 +1204,20 @@ MYLOG(DETAIL_LOG_LEVEL, "GetData Column 0 is type %d not of type SQL_C_BOOKMARK\
 			SC_set_error(stmt, STMT_INVALID_COLUMN_NUMBER_ERROR, "Invalid column number.", func);
 			return SQL_ERROR;
 		}
+
+		/*
+		 * A long value is returned in pieces, one call for each piece.
+		 * Log the value itself with its first piece only, otherwise
+		 * the log would grow with the square of the value's length.
+		 */
+		if (icol == stmt->current_col)
+		{
+			const GetDataInfo *gdata = SC_get_GDTI(stmt);
+
+			if (icol < gdata->allocated &&
+			    gdata->gdata[icol].data_left > 0)
+				continued = TRUE;
+		}
 	}
 
 #define	return	DONT_CALL_RETURN_FROM_HERE???
@@ -1141,7 +1240,8 @@ MYLOG(DETAIL_LOG_LEVEL, "GetData Column 0 is type %d not of type SQL_C_BOOKMARK\
 			SQLLEN	curt = GIdx2CacheIdx(stmt->currTuple, stmt, res);
 			value = QR_get_value_backend_row(res, curt, icol);
 MYLOG(DETAIL_LOG_LEVEL, "currT=" FORMAT_LEN " base=" FORMAT_LEN " rowset=" FORMAT_LEN "\n", stmt->currTuple, QR_get_rowstart_in_cache(res), SC_get_rowset_start(stmt));
-			MYLOG(0, "     value = '%s'\n", NULL_IF_NULL(value));
+			if (!continued)
+				MYLOG(0, "     value = '%s'\n", NULL_IF_NULL(value));
 		}
 	}
 	else
@@ -1160,7 +1260,8 @@ MYLOG(DETAIL_LOG_LEVEL, "currT=" FORMAT_LEN " base=" FORMAT_LEN " rowset=" FORMA
 			SQLLEN	curt = GIdx2CacheIdx(stmt->currTuple, stmt, res);
 			value = QR_get_value_backend_row(res, curt, icol);
 		}
-		MYLOG(0, "  socket: value = '%s'\n", NULL_IF_NULL(value));
+		if (!continued)
+			MYLOG(0, "  socket: value = '%s'\n", NULL_IF_NULL(value));
 	}
 
 	if (get_bookmark)
@@ -1194,13 +1295,19 @@ MYLOG(DETAIL_LOG_LEVEL, "currT=" FORMAT_LEN " base=" FORMAT_LEN " rowset=" FORMA
 	field_type = QR_get_field_type(res, icol);
 	atttypmod = QR_get_atttypmod(res, icol);
 
-	MYLOG(0, "**** icol = %d, target_type = %d, field_type = %d, value = '%s'\n", icol, target_type, field_type, NULL_IF_NULL(value));
+	if (continued)
+		MYLOG(0, "**** icol = %d, target_type = %d, field_type = %d,"
+			  " value continued\n", icol, target_type, field_type);
+	else
+		MYLOG(0, "**** icol = %d, target_type = %d, field_type = %d,"
+			  " value = '%s'\n", icol, target_type, field_type,
+			  NULL_IF_NULL(value));
 
 	SC_set_current_col(stmt, icol);
 
 	result = copy_and_convert_field(stmt, field_type, atttypmod, value,
 			target_type, precision, rgbValue, cbValueMax, pcbValue, pcbValue,
-			SC_get_described_ctype(stmt, icol));
+			SC_get_described_ctype(stmt, icol), 0);
 
 	switch (result)
 	{
@@ -1768,7 +1875,8 @@ MYLOG(DETAIL_LOG_LEVEL, "num_tuples=" FORMAT_LEN "\n", num_tuples);
 
 			if (!reached_eof)
 			{
-				QR_move_cursor_to_last(res, stmt);
+				if (QR_move_cursor_to_last(res, stmt) < 0)
+					return SQL_ERROR;
 				num_tuples = QR_get_num_total_tuples(res);
 			}
 			rowset_end = num_tuples - 1;
@@ -1815,7 +1923,8 @@ MYLOG(DETAIL_LOG_LEVEL, "num_tuples=" FORMAT_LEN "\n", num_tuples);
 			{
 				if (!reached_eof)
 				{
-					QR_move_cursor_to_last(res, stmt);
+					if (QR_move_cursor_to_last(res, stmt) < 0)
+						return SQL_ERROR;
 					num_tuples = QR_get_num_total_tuples(res);
 				}
 				if (min_nth = getNthValid(res, num_tuples - 1, SQL_FETCH_PRIOR, -irow, &rowset_start), min_nth <= 0)
@@ -1879,7 +1988,8 @@ MYLOG(DETAIL_LOG_LEVEL, "num_tuples=" FORMAT_LEN "\n", num_tuples);
 			{
 				if (!reached_eof)
 				{
-					QR_move_cursor_to_last(res, stmt);
+					if (QR_move_cursor_to_last(res, stmt) < 0)
+						return SQL_ERROR;
 					num_tuples = QR_get_num_total_tuples(res);
 				}
 				bidx = num_tuples - 1 - res->ad_count - bidx;
@@ -1993,7 +2103,14 @@ MYLOG(DETAIL_LOG_LEVEL, "num_tuples=" FORMAT_LEN "\n", num_tuples);
 
 		if (SQL_CURSOR_KEYSET_DRIVEN == stmt->options.cursor_type)
 		{
+			/*
+			 * The cached window can be reused only when it covers
+			 * the whole rowset. The rowset starts before the window
+			 * when it was moved back to the beginning of the result
+			 * set, e.g. by SQL_FETCH_NEXT from before the first row.
+			 */
 			if (fFetchType != SQL_FETCH_NEXT ||
+				QR_get_rowstart_in_cache(res) < 0 ||
 				QR_get_rowstart_in_cache(res) + reqsize > QR_get_num_cached_tuples(res))
 			{
 				flag = 1;
@@ -2005,6 +2122,8 @@ MYLOG(DETAIL_LOG_LEVEL, "num_tuples=" FORMAT_LEN "\n", num_tuples);
 			RETCODE ret = SC_pos_reload_needed(stmt, reqsize, flag);
 			if (!SQL_SUCCEEDED(ret))
 			{
+				/* the rows were not loaded, so the current row is not set */
+				stmt->currTuple = -1;
 				result = ret;
 				goto cleanup;
 			}
@@ -2141,6 +2260,19 @@ cleanup:
 	 * this offset, which would be the row that failed to convert.
 	 */
 	stmt->bind_row = 0;
+	/*
+	 * A fetch that failed has moved the rowset start, but it has not returned a
+	 * rowset from there. So set the fetch counts to 0. The count of the
+	 * previous rowset, or of the rows read until the error, must not be kept.
+	 * SQLSetPos() accepts a row number up to last_fetch_count. It would then
+	 * work on the row at that number from the new rowset start. That is not the
+	 * row that the application has in its buffers.
+	 */
+	if (SQL_ERROR == result)
+	{
+		stmt->last_fetch_count = 0;
+		stmt->last_fetch_count_include_ommitted = 0;
+	}
 	return result;
 }
 
@@ -2163,7 +2295,6 @@ PGAPI_MoreResults(HSTMT hstmt)
 	{
 		res = QR_nextr(res);
 		SC_set_Curres(stmt, res);
-		SC_clear_described_ctype(stmt);
 	}
 	if (res)
 	{
@@ -2172,10 +2303,44 @@ PGAPI_MoreResults(HSTMT hstmt)
 
 		if (stmt->multi_statement < 0)
 			PGAPI_NumParams(stmt, &num_p);
+		/*
+		 * The statement records the default C types that its columns were
+		 * described with, see SC_set_described_ctype(). When one statement runs
+		 * with a parameter array, every result has the same columns as the
+		 * first result, so the record is kept for each result. Any other result
+		 * that follows can have other columns. Forget the record for it, so
+		 * that it is checked only against its own description. After the last
+		 * result this code does not run, so the record is kept. It is used when
+		 * the same text is executed again (see SC_take_described_ctype()).
+		 */
+		if (0 != stmt->multi_statement ||
+			SC_get_APDF(stmt)->paramset_size <= 1)
+		{
+			SC_clear_described_ctype(stmt);
+			stmt->described_later_result = TRUE;
+		}
 		if (stmt->multi_statement > 0)
 		{
 			const char *cmdstr;
+			QResultClass	*pres;
 
+			/*
+			 * SC_initialize_cols_info() frees the table info. UndoRollback()
+			 * reads the table info to undo the rollback entries of a result.
+			 * The application cannot return to the results before res, so
+			 * discard their rollback entries here, before the table info is
+			 * freed.
+			 */
+			for (pres = SC_get_Result(stmt); pres && pres != res;
+				 pres = QR_nextr(pres))
+			{
+				if (pres->rollback)
+				{
+					free(pres->rollback);
+					pres->rollback = NULL;
+				}
+				pres->rb_count = pres->rb_alloc = 0;
+			}
 			SC_initialize_cols_info(stmt, FALSE, TRUE);
 			stmt->statement_type = STMT_TYPE_UNKNOWN;
 			if (cmdstr = QR_get_command(res), NULL != cmdstr)
@@ -2231,6 +2396,92 @@ static Int2	getNumResultCols(const QResultClass *res)
 {
 	Int2	res_cols = QR_NumPublicResultCols(res);
 	return res_cols;
+}
+/*
+ *	Returns the C type used to read the bound buffer of result column col. The
+ *	internal UPDATE or INSERT passes that buffer on as a parameter of type
+ *	paramtype.
+ *
+ *	An SQL_C_DEFAULT binding is resolved here from the column, not from the
+ *	parameter. The application sized the buffer for the type that it was told,
+ *	see SC_get_described_ctype(). When the column was not described, the type in
+ *	the result applies, because the fetch converts to that type (see
+ *	copy_and_convert_field()).
+ *
+ *	A parameter left as SQL_C_DEFAULT takes the C type of its SQL type from
+ *	sqltype_to_default_ctype(). That can be a longer C type than the buffer
+ *	holds. There are two cases. The type of the column may have changed after
+ *	the application or the driver was told the type. And money is SQL_C_FLOAT
+ *	as a column but SQL_FLOAT, hence SQL_C_DOUBLE, as a parameter.
+ *
+ *	Returns 0 when that C type is longer than the bound buffer. The caller must
+ *	then refuse the operation.
+ */
+static SQLSMALLINT	getBoundCType(const StatementClass *stmt,
+					  const QResultClass *res, const BindInfoClass *binding,
+					  int col, OID paramtype)
+{
+	const ConnectionClass *conn = SC_get_conn(stmt);
+	SQLSMALLINT	ctype = binding->returntype;
+	Int4		bound_length;
+
+	if (SQL_C_DEFAULT != ctype)
+		return ctype;
+	/*
+	 * Leave SQL_C_DEFAULT for a large object parameter. With an
+	 * SQL_LONGVARBINARY parameter, SQL_C_DEFAULT stands for binary data of the
+	 * length that the application gives, and the large object is written from
+	 * that data. The C type of the column does not apply here: the fetch stores
+	 * the oid of the large object.
+	 */
+	if (paramtype == conn->lobj_type)
+		return ctype;
+	if (ctype = SC_get_described_ctype(stmt, col), 0 == ctype)
+		ctype = default_ctype(conn, QR_get_field_type(res, col),
+							  QR_get_atttypmod(res, col));
+	/*
+	 * The buffer is not longer than the C type kept in the binding, see
+	 * default_ctype_for_buffer(). The application may have filled it itself for
+	 * SQL_ADD, or a fetch into it may have been refused, so it must not be read
+	 * as a longer type.
+	 */
+	bound_length = ctype_length(binding->described_ctype);
+	if (bound_length > 0 && ctype_length(ctype) > bound_length)
+		ctype = binding->described_ctype;
+	/*
+	 * A BufferLength the application passed is the length of the buffer,
+	 * and the fetch refuses a fixed-length C type longer than that.
+	 */
+	if (binding->buflen > 0 && ctype_length(ctype) > binding->buflen)
+		return 0;
+	/*
+	 * An oid is SQL_C_ULONG as a column. As a parameter it is SQL_INTEGER, and
+	 * so an int4. An int4 cannot hold an oid above INT_MAX. Read the same four
+	 * bytes as signed, as the default C type of the parameter does. The
+	 * server's cast from int4 to oid gives the value back.
+	 */
+	if (SQL_C_ULONG == ctype &&
+	    (PG_TYPE_OID == paramtype || PG_TYPE_XID == paramtype))
+		ctype = SQL_C_SLONG;
+	return ctype;
+}
+/*
+ *	Returns the type used to send the value of updatable result column col. It
+ *	is the type that the server reported for the result. The parsed field info
+ *	has the column's type from the connection's column info cache. That cache is
+ *	not refreshed when another session alters the table. Only a large object
+ *	column needs the field info: the server reports the column as oid, the base
+ *	type of the lo domain.
+ */
+static OID	getParamOid(const ConnectionClass *conn, const FIELD_INFO *fi,
+						const QResultClass *res, int col)
+{
+	OID	type = QR_get_field_type(res, col);
+
+	if (PG_TYPE_OID == type && conn->lo_is_domain &&
+	    fi->columntype == conn->lobj_type)
+		type = fi->columntype;
+	return type;
 }
 static OID	getOid(const QResultClass *res, SQLLEN index)
 {
@@ -2515,7 +2766,13 @@ static BOOL enlargeAdded(QResultClass *res, UInt4 number, const StatementClass *
 	if (alloc <= res->ad_alloc)
 		return TRUE;
 	QR_REALLOC_return_with_error(res->added_keyset, KeySet, sizeof(KeySet) * alloc, res, "enlargeAdded failed", FALSE);
-	if (SQL_CURSOR_KEYSET_DRIVEN != stmt->options.cursor_type)
+	/*
+	 * A result that has only key columns does not have tuples to keep.
+	 * realloc() to size 0 may free the block and return NULL, which the
+	 * QR_REALLOC macros would take for a failure and free again.
+	 */
+	if (num_fields > 0 &&
+	    SQL_CURSOR_KEYSET_DRIVEN != stmt->options.cursor_type)
 	{
 		/*
 		 * ad_alloc counts the rows of added_keyset, which this function
@@ -2746,7 +3003,8 @@ RemoveDeleted(QResultClass *res, SQLLEN index)
 		else
 			midx = index;
 	}
-	for (i = 0; i < res->dl_count; i++)
+	/* backwards, as a removal moves the following entries down */
+	for (i = (SQLLEN) res->dl_count - 1; i >= 0; i--)
 	{
 		if (pidx == res->deleted[i] ||
 		    midx == res->deleted[i])
@@ -2821,7 +3079,9 @@ enlargeUpdated(QResultClass *res, Int4 number, const StatementClass *stmt)
 
 	QR_REALLOC_return_with_error(res->updated, SQLLEN, sizeof(SQLLEN) * alloc, res, "enlargeUpdated failed", FALSE);
 	QR_REALLOC_return_with_error(res->updated_keyset, KeySet, sizeof(KeySet) * alloc, res, "enlargeUpdated failed 2", FALSE);
-	if (SQL_CURSOR_KEYSET_DRIVEN != stmt->options.cursor_type)
+	/* only key columns: tuples are not kept, see enlargeAdded() */
+	if (res->num_fields > 0 &&
+	    SQL_CURSOR_KEYSET_DRIVEN != stmt->options.cursor_type)
 		QR_REALLOC_return_with_error(res->updated_tuples, TupleField, sizeof(TupleField) * res->num_fields * alloc, res, "enlargeUpdated failed 3", FALSE);
 	res->up_alloc = alloc;
 
@@ -2940,6 +3200,12 @@ RemoveUpdated(QResultClass *res, SQLLEN index)
 	RemoveUpdatedAfterTheKey(res, index, NULL);
 }
 
+/*
+ *	Remove the updates recorded for the row after it had the key keyset,
+ *	or all of them when keyset is NULL. The entries of a row are in the
+ *	order of its updates, so scan from the newest one and stop at the
+ *	entry that gave the row that key: that entry and the older ones are kept.
+ */
 static void
 RemoveUpdatedAfterTheKey(QResultClass *res, SQLLEN index, const KeySet *keyset)
 {
@@ -2963,7 +3229,7 @@ RemoveUpdatedAfterTheKey(QResultClass *res, SQLLEN index, const KeySet *keyset)
 		else
 			midx = index;
 	}
-	for (i = 0; i < res->up_count; i++)
+	for (i = (SQLLEN) res->up_count - 1; i >= 0; i--)
 	{
 		updated = res->updated + i;
 		if (pidx == *updated ||
@@ -3053,6 +3319,17 @@ MYLOG(DETAIL_LOG_LEVEL, "entering\n");
 		CommitAdded(res);
 		CommitUpdated(res);
 		CommitDeleted(res);
+		/*
+		 * The logged operations are committed, and a later rollback
+		 * must not undo them: discard the log, as for a result
+		 * without a cursor.
+		 */
+		if (res->rollback)
+		{
+			free(res->rollback);
+			res->rollback = NULL;
+		}
+		res->rb_count = res->rb_alloc = 0;
 		return;
 	}
 
@@ -3240,8 +3517,13 @@ MYLOG(DETAIL_LOG_LEVEL, "do %d(%d)\n", i, rollback[i].option);
 			keys.blocknum = rollback[i].blocknum;
 			keys.offset = rollback[i].offset;
 			keys.oid = rollback[i].oid;
-			/* RemoveUpdatedAfterTheKey(res, index, &keys); is no longer needed? */
-			RemoveUpdated(res, index);
+			/*
+			 * keys is the key the row had when this operation started,
+			 * as the rollback entry records it. Only the updates
+			 * recorded after that key are undone; the earlier updates
+			 * stay in effect.
+			 */
+			RemoveUpdatedAfterTheKey(res, index, &keys);
 		}
 		/*
 		 * A row added through a cursor is logged with a negative index:
@@ -3778,6 +4060,12 @@ static SQLLEN LoadFromKeyset(StatementClass *stmt, QResultClass * res, int rows_
 						    off == offset)
 						{
 							l = GIdx2CacheIdx(k, stmt, res);
+							/*
+							 * A row outside the cache stays marked
+							 * for reread.
+							 */
+							if (l < 0 || l >= QR_get_num_cached_tuples(res))
+								break;
 							tuple = res->backend_tuples + res->num_fields * l;
 							tuplew = qres->backend_tuples + qres->num_fields * j;
 							for (m = 0; m < res->num_fields; m++, tuple++, tuplew++)
@@ -3857,8 +4145,14 @@ static SQLLEN LoadFromKeyset(StatementClass *stmt, QResultClass * res, int rows_
 					else
 					{
 						SC_set_error(stmt, STMT_EXEC_ERROR, "Prepare for Data Load Error", func);
+						/*
+						 * res stays the statement's result, only
+						 * the error is taken from qres
+						 */
+						SC_replace_error_with_res(stmt, STMT_EXEC_ERROR,
+							"Prepare for Data Load Error", qres, TRUE);
 						rcnt = -1;
-						SC_set_Result(stmt, qres);
+						QR_Destructor(qres);
 						break;
 					}
 					QR_Destructor(qres);
@@ -3965,6 +4259,12 @@ MYLOG(0, "entering in rows_per_fetch=%d limitrow=" FORMAT_LEN "\n", rows_per_fet
 						    off == offset)
 						{
 							l = GIdx2CacheIdx(k, stmt, res);
+							/*
+							 * A row outside the cache stays marked
+							 * for reread.
+							 */
+							if (l < 0 || l >= QR_get_num_cached_tuples(res))
+								break;
 							tuple = res->backend_tuples + res->num_fields * l;
 							tuplew = qres->backend_tuples + qres->num_fields * j;
 							for (m = 0; m < res->num_fields; m++, tuple++, tuplew++)
@@ -3985,8 +4285,14 @@ MYLOG(0, "entering in rows_per_fetch=%d limitrow=" FORMAT_LEN "\n", rows_per_fet
 			else
 			{
 				SC_set_error(stmt, STMT_EXEC_ERROR, "Data Load Error", __FUNCTION__);
+				/*
+				 * res stays the statement's result, only the error is
+				 * taken from qres
+				 */
+				SC_replace_error_with_res(stmt, STMT_EXEC_ERROR,
+										  "Data Load Error", qres, TRUE);
 				rcnt = -1;
-				SC_set_Result(stmt, qres);
+				QR_Destructor(qres);
 				break;
 			}
 			QR_Destructor(qres);
@@ -4095,6 +4401,19 @@ SC_pos_reload_needed(StatementClass *stmt, SQLULEN req_size, UDWORD flag)
 	}
 	if (limitrow > res->num_cached_keys)
 		limitrow = res->num_cached_keys;
+	/*
+	 * Without a cursor the keyset holds every row of the result, so the rowset
+	 * is expected to start inside the keyset. Refuse a rowset that starts after
+	 * the last cached key. The number of rows to reload is limitrow minus the
+	 * rowset start, which would be negative. QR_set_num_cached_rows() would
+	 * store it in an unsigned count as a very large number of cached rows.
+	 */
+	if (limitrow < SC_get_rowset_start(stmt))
+	{
+		SC_set_error(stmt, STMT_ROW_OUT_OF_RANGE,
+					 "the rowset is out of the cached keys", func);
+		goto cleanup;
+	}
 	if (create_from_scratch ||
 	    !res->dataFilled)
 	{
@@ -4104,12 +4423,19 @@ SC_pos_reload_needed(StatementClass *stmt, SQLULEN req_size, UDWORD flag)
 	if (!res->dataFilled)
 	{
 		SQLLEN	brows = GIdx2RowIdx(limitrow, stmt);
-		if (brows > res->count_backend_allocated)
+		/*
+		 * A result may consist of key columns only, e.g. when the table has
+		 * lost all its columns. Such a result does not have a row cache.
+		 * realloc() must not be called with size 0 for it: the reason is given
+		 * in enlargeAdded().
+		 */
+		if (res->num_fields > 0 &&
+		    brows > res->count_backend_allocated)
 		{
 			QR_REALLOC_gexit_with_error(res->backend_tuples, TupleField, sizeof(TupleField) * res->num_fields * brows, res, "pos_reload_needed failed", ret = SQL_ERROR);
 			res->count_backend_allocated = brows;
 		}
-		if (brows > 0)
+		if (res->num_fields > 0 && brows > 0)
 			pg_memset(res->backend_tuples, 0, sizeof(TupleField) * res->num_fields * brows);
 		QR_set_num_cached_rows(res, brows);
 		QR_set_rowstart_in_cache(res, 0);
@@ -4261,7 +4587,12 @@ QR_get_rowstart_in_cache(res), SC_get_rowset_start(stmt), stmt->options.cursor_t
 MYLOG(DETAIL_LOG_LEVEL, "total " FORMAT_LEN " == backend " FORMAT_LEN " - base " FORMAT_LEN " + start " FORMAT_LEN " cursor_type=" FORMAT_UINTEGER "\n",
 num_total_rows, num_cached_rows,
 QR_get_rowstart_in_cache(res), SC_get_rowset_start(stmt), stmt->options.cursor_type);
-				if (num_cached_rows >= res->count_backend_allocated)
+				/*
+				 * A result without data columns does not have a row cache, see
+				 * SC_pos_reload_needed().
+				 */
+				if (res->num_fields > 0 &&
+				    num_cached_rows >= res->count_backend_allocated)
 				{
 					if (!res->count_backend_allocated)
 						tuple_size = TUPLE_MALLOC_INC;
@@ -4293,6 +4624,60 @@ QR_get_rowstart_in_cache(res), SC_get_rowset_start(stmt), stmt->options.cursor_t
 	}
 	QR_Destructor(qres);
 	return ret;
+}
+
+/*
+ * A positioned UPDATE or DELETE names its row by ctid. A ctid is not unique in
+ * every relation: a view can compute the column, or pass on the ctid of a
+ * partitioned table. When the statement has changed more than one row, the call
+ * fails, and the change must not be kept. The server did not fail the
+ * statement. So the commit that ends the call in autocommit mode, or the
+ * application's own commit, would keep the change.
+ *
+ * This function sets the error and undoes the change where it can:
+ *
+ * - When the connection is not in a transaction, it only sets the error.
+ * - When this call has set a savepoint, it rolls back to the savepoint.
+ * - Without a savepoint, it aborts the transaction, as DiscardStatementSvp()
+ *   does after a statement that the server rejected. It does so in two cases.
+ *   The application asked for the transaction to be rolled back on an error
+ *   (Protocol=7.4-1). Or the call began the transaction while the application
+ *   is in autocommit mode.
+ * - In the remaining case, with Protocol=7.4-0, the driver leaves the
+ *   application's transaction to the application. The change stays in the
+ *   transaction and the error says so.
+ */
+static void
+SC_pos_undo_stmt(StatementClass *stmt, const char *func)
+{
+	ConnectionClass	*conn = SC_get_conn(stmt);
+	const char	*msg;
+
+	if (!CC_is_in_trans(conn))
+		msg = "the positioned statement changed more than one row";
+	else if (CC_started_rbpoint(conn) && conn->internal_svp)
+	{
+		/* CC_internal_rollback() only acts on a transaction in error */
+		CC_set_in_error_trans(conn);
+		if (CC_internal_rollback(conn, PER_STATEMENT_ROLLBACK, FALSE))
+			msg = "the positioned statement changed more than one row "
+				  "and was rolled back";
+		else
+			msg = "the positioned statement changed more than one row, "
+				  "and its rollback failed";
+	}
+	else if (0 != conn->connInfo.rollback_on_error ||
+			 (!CC_is_in_autocommit(conn) &&
+			  SQL_AUTOCOMMIT_OFF != conn->autocommit_public))
+	{
+		CC_abort(conn);
+		msg = "the positioned statement changed more than one row, "
+			  "and the transaction was rolled back";
+	}
+	else
+		msg = "the positioned statement changed more than one row, "
+			  "and the change is in the open transaction";
+	SC_set_error(stmt, STMT_EXEC_ERROR, msg, func);
 }
 
 static RETCODE SQL_API
@@ -4332,7 +4717,11 @@ irow_update(RETCODE ret, StatementClass *stmt, StatementClass *ustmt, SQLULEN gl
 					SC_pos_reload(stmt, global_ridx, (UInt2 *) 0, 0);
 			}
 			else
+			{
+				/* more than the one row was updated */
+				SC_pos_undo_stmt(stmt, func);
 				ret = SQL_ERROR;
+			}
 		}
 		else
 			ret = SQL_ERROR;
@@ -4440,16 +4829,17 @@ SC_pos_update(StatementClass *stmt,
 	s.irow = irow;
 	s.global_ridx = global_ridx;
 	s.irdflds = SC_get_IRDF(s.stmt);
-	fi = s.irdflds->fi;
 	if (!(s.res = SC_get_Curres(s.stmt)))
 	{
 		SC_set_error(s.stmt, STMT_INVALID_CURSOR_STATE_ERROR, "Null statement result in SC_pos_update.", func);
 		return SQL_ERROR;
 	}
 	MYLOG(0, "entering " FORMAT_ULEN "+" FORMAT_LEN " fi=%p ti=%p\n", s.irow,
-		  QR_get_rowstart_in_cache(s.res), fi, s.stmt->ti);
+		  QR_get_rowstart_in_cache(s.res), s.irdflds->fi, s.stmt->ti);
 	if (SC_update_not_ready(stmt))
 		parse_statement(s.stmt, TRUE);	/* not preferable */
+	/* parse_statement() may allocate or reallocate the field array */
+	fi = s.irdflds->fi;
 	if (!SC_is_updatable(s.stmt))
 	{
 		s.stmt->options.scroll_concurrency = SQL_CONCUR_READ_ONLY;
@@ -4495,6 +4885,18 @@ SC_pos_update(StatementClass *stmt,
 		blocknum = keyset->blocknum;
 		pgoffset = keyset->offset;
 		s.old_keyset = *keyset;
+	}
+	/*
+	 * A deleted row keeps its place in the rowset, and its bookmark finds
+	 * its keys, but the server may give its ctid to another row. A
+	 * statement by that ctid would change the other row.
+	 */
+	if (0 != (s.old_keyset.status &
+		  (CURS_SELF_DELETING | CURS_SELF_DELETED | CURS_OTHER_DELETED)))
+	{
+		SC_set_error(s.stmt, STMT_INVALID_CURSOR_POSITION,
+					 "the row was already deleted", func);
+		return SQL_ERROR;
 	}
 
 	ti = s.stmt->ti[0];
@@ -4572,6 +4974,7 @@ SC_pos_update(StatementClass *stmt,
 		APDFields	*apdopts;
 		IPDFields	*ipdopts;
 		OID		fieldtype = 0;
+		SQLSMALLINT	ctype;
 		const char *bestitem = GET_NAME(ti->bestitem);
 		const char *bestqual = GET_NAME(ti->bestqual);
 		int	unknown_sizes = ci->drivers.unknown_sizes;
@@ -4599,6 +5002,7 @@ SC_pos_update(StatementClass *stmt,
 			SC_set_error(s.stmt, STMT_NO_MEMORY_ERROR, "internal AllocStmt error", func);
 			goto cleanup;
 		}
+		SC_set_rb_owner((StatementClass *) hstmt, s.stmt);
 		s.qstmt = (StatementClass *) hstmt;
 		/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the UPDATE too */
 		s.qstmt->options.stmt_timeout = s.stmt->options.stmt_timeout;
@@ -4620,19 +5024,41 @@ SC_pos_update(StatementClass *stmt,
 				MYLOG(0, "%d used=" FORMAT_LEN "\n", i, *used);
 				if (*used != SQL_IGNORE && NULL != fi[i] && fi[i]->updatable)
 				{
-					/* fieldtype = QR_get_field_type(s.res, i); */
-					fieldtype = getEffectiveOid(conn, fi[i]);
+					fieldtype = getParamOid(conn, fi[i], s.res, i);
+					ctype = getBoundCType(s.stmt, s.res, &bindings[i], i,
+										  fieldtype);
+					if (0 == ctype)
+					{
+						SC_set_error(s.qstmt,
+							STMT_RESTRICTED_DATA_TYPE_ERROR,
+							"The column's data does not fit the buffer "
+							"bound for it.", func);
+						ret = SQL_ERROR;
+						s.updyes = TRUE;
+						goto refused;
+					}
 					PIC_set_pgtype(ipdopts->parameters[j], fieldtype);
 					PGAPI_BindParameter(hstmt,
 						(SQLUSMALLINT) ++j,
 						SQL_PARAM_INPUT,
-						bindings[i].returntype,
+						ctype,
 						pgtype_to_concise_type(s.stmt, fieldtype, i, unknown_sizes),
 																fi[i]->column_size > 0 ? fi[i]->column_size : pgtype_column_size(s.stmt, fieldtype, i, unknown_sizes),
 						(SQLSMALLINT) fi[i]->decimal_digits,
 						bindings[i].buffer,
 						bindings[i].buflen,
 						bindings[i].used);
+					/*
+					 * SQLBindCol() sets the length and the indicator to
+					 * one pointer, but SQL_DESC_INDICATOR_PTR may differ
+					 * from SQL_DESC_OCTET_LENGTH_PTR. A fetched NULL is
+					 * then stored in the indicator only, and the buffer
+					 * and the length keep the value of an earlier row,
+					 * which the statement writes unless it reads the
+					 * indicator.
+					 */
+					apdopts->parameters[j - 1].indicator =
+						bindings[i].indicator;
 				}
 			}
 		}
@@ -4667,6 +5093,7 @@ SC_pos_update(StatementClass *stmt,
 		SC_set_error(s.stmt, STMT_INVALID_CURSOR_STATE_ERROR, "update list null", func);
 	}
 
+refused:
 	ret = pos_update_callback(ret, &s);
 
 cleanup:
@@ -4695,6 +5122,7 @@ SC_pos_delete(StatementClass *stmt,
 	BOOL		idx_exist = TRUE;
 	char		table_fqn[256];
 	const char	*quoted_table;
+	int		func_cs_count = 0;
 
 	MYLOG(0, "entering ti=%p\n", stmt->ti);
 	if (!(res = SC_get_Curres(stmt)))
@@ -4746,6 +5174,14 @@ SC_pos_delete(StatementClass *stmt,
 		blocknum = keyset->blocknum;
 		offset = keyset->offset;
 	}
+	/* the reason is given in SC_pos_update() */
+	if (0 != (keyset->status &
+		  (CURS_SELF_DELETING | CURS_SELF_DELETED | CURS_OTHER_DELETED)))
+	{
+		SC_set_error(stmt, STMT_INVALID_CURSOR_POSITION,
+					 "the row was already deleted", func);
+		return SQL_ERROR;
+	}
 	initPQExpBuffer(&dltstr);
 #define	return	DONT_CALL_RETURN_FROM_HERE???
 	quoted_table = ti_quote(stmt, oid, table_fqn, sizeof(table_fqn));
@@ -4771,11 +5207,35 @@ SC_pos_delete(StatementClass *stmt,
 		goto cleanup;
 	}
 	MYLOG(0, "dltstr=%s\n", dltstr.data);
+	/*
+	 * An MSDTC abort runs on another thread. Under the connection lock it marks
+	 * the connection as aborted and rolls the transaction back. This function
+	 * tests that mark and then sends the DELETE, so it holds the lock for both.
+	 * Without the lock, the abort can run between the test and the DELETE. The
+	 * DELETE then runs after the rollback and is committed. The application
+	 * expects it to be part of the aborted transaction.
+	 */
+	ENTER_INNER_CONN_CS(conn, func_cs_count);
+#ifdef	_HANDLE_ENLIST_IN_DTC_
+	/*
+	 * SC_execute() refuses a statement on a connection with this mark. The
+	 * DELETE is sent with CC_send_query() and does not pass through
+	 * SC_execute(), so test the mark here.
+	 */
+	if (CC_is_dtc_aborted(conn))
+	{
+		LEAVE_INNER_CONN_CS(func_cs_count, conn);
+		ret = SQL_ERROR;
+		SC_set_error(stmt, STMT_EXEC_ERROR, DTC_ABORTED_ERRMSG, func);
+		goto cleanup;
+	}
+#endif /* _HANDLE_ENLIST_IN_DTC_ */
 	qflag = 0;
         if (stmt->external && !CC_is_in_trans(conn) &&
                  (!CC_does_autocommit(conn)))
 		qflag |= GO_INTO_TRANSACTION;
 	qres = CC_send_query(conn, dltstr.data, NULL, qflag, stmt);
+	LEAVE_INNER_CONN_CS(func_cs_count, conn);
 	ret = SQL_SUCCESS;
 	if (QR_command_maybe_successful(qres))
 	{
@@ -4800,7 +5260,11 @@ SC_pos_delete(StatementClass *stmt,
 					SC_pos_reload(stmt, global_ridx, (UInt2 *) 0, 0);
 			}
 			else
+			{
+				/* more than the one row was deleted */
+				SC_pos_undo_stmt(stmt, func);
 				ret = SQL_ERROR;
+			}
 		}
 		else
 			ret = SQL_ERROR;
@@ -4997,18 +5461,19 @@ SC_pos_add(StatementClass *stmt,
 	APDFields	*apdopts;
 	IPDFields	*ipdopts;
 	BindInfoClass *bindings = opts->bindings;
-	FIELD_INFO	**fi = SC_get_IRDF(stmt)->fi;
+	FIELD_INFO	**fi;
 	PQExpBufferData		addstr = {0};
 	RETCODE		ret;
 	SQLULEN		offset;
 	SQLLEN		*used;
 	Int4		bind_size = opts->bind_size;
 	OID		fieldtype;
+	SQLSMALLINT	ctype;
 	int		unknown_sizes;
 	int		func_cs_count = 0;
 	char		table_fqn[256];
 
-	MYLOG(0, "entering fi=%p ti=%p\n", fi, stmt->ti);
+	MYLOG(0, "entering fi=%p ti=%p\n", SC_get_IRDF(stmt)->fi, stmt->ti);
 	s.stmt = stmt;
 	s.irow = irow;
 	if (!(s.res = SC_get_Curres(s.stmt)))
@@ -5025,6 +5490,8 @@ SC_pos_add(StatementClass *stmt,
 		return SQL_ERROR;
 	}
 	s.irdflds = SC_get_IRDF(s.stmt);
+	/* parse_statement() may allocate or reallocate the field array */
+	fi = s.irdflds->fi;
 	num_cols = s.irdflds->nfields;
 	/* the parsed count may be stale, see SC_pos_update() */
 	if (num_cols > getNumResultCols(s.res))
@@ -5038,6 +5505,7 @@ SC_pos_add(StatementClass *stmt,
 		SC_set_error(s.stmt, STMT_NO_MEMORY_ERROR, "internal AllocStmt error", func);
 		return SQL_ERROR;
 	}
+	SC_set_rb_owner((StatementClass *) hstmt, s.stmt);
 	initPQExpBuffer(&addstr);
 #define	return	DONT_CALL_RETURN_FROM_HERE???
 	printfPQExpBuffer(&addstr,
@@ -5076,8 +5544,18 @@ SC_pos_add(StatementClass *stmt,
 				pgNAME	no_schema = { NULL };
 				const char *col = quote_table(no_schema, fi[i]->column_name, qcol, sizeof(qcol));
 
-				/* fieldtype = QR_get_field_type(s.res, i); */
-				fieldtype = getEffectiveOid(conn, fi[i]);
+				fieldtype = getParamOid(conn, fi[i], s.res, i);
+				ctype = getBoundCType(s.stmt, s.res, &bindings[i], i,
+									  fieldtype);
+				if (0 == ctype)
+				{
+					SC_set_error(s.qstmt, STMT_RESTRICTED_DATA_TYPE_ERROR,
+						"The column's data does not fit the buffer bound "
+						"for it.", func);
+					ret = SQL_ERROR;
+					s.updyes = TRUE;
+					goto refused;
+				}
 				if (add_cols)
 					appendPQExpBuffer(&addstr,
 								 ", %s", col);
@@ -5088,13 +5566,16 @@ SC_pos_add(StatementClass *stmt,
 				PGAPI_BindParameter(hstmt,
 					(SQLUSMALLINT) ++add_cols,
 					SQL_PARAM_INPUT,
-					bindings[i].returntype,
+					ctype,
 					pgtype_to_concise_type(s.stmt, fieldtype, i, unknown_sizes),
 															fi[i]->column_size > 0 ? fi[i]->column_size : pgtype_column_size(s.stmt, fieldtype, i, unknown_sizes),
 					(SQLSMALLINT) fi[i]->decimal_digits,
 					bindings[i].buffer,
 					bindings[i].buflen,
 					bindings[i].used);
+				/* the indicator may differ, see SC_pos_update() */
+				apdopts->parameters[add_cols - 1].indicator =
+					bindings[i].indicator;
 			}
 		}
 		else
@@ -5158,6 +5639,7 @@ SC_pos_add(StatementClass *stmt,
 		SC_set_error(s.stmt, STMT_INVALID_CURSOR_STATE_ERROR, "insert list null", func);
 	}
 
+refused:
 	ret = pos_add_callback(ret, &s);
 
 cleanup:
@@ -5294,11 +5776,20 @@ RETCODE spos_callback(RETCODE retcode, void *para)
 	ConnectionClass	*conn;
 	SQLULEN	global_ridx;
 	SQLLEN	kres_ridx, pos_ridx = 0;
+	int		conn_cs_count = 0;
 
 	ret = retcode;
 	MYLOG(0, "entering %d in\n", s->need_data_callback);
+	/*
+	 * Other threads must not run statements on the connection while
+	 * autocommit is off for this operation, see PGAPI_SetPos().
+	 */
+	conn = SC_get_conn(s->stmt);
+	ENTER_INNER_CONN_CS(conn, conn_cs_count);
 	if (s->need_data_callback)
 	{
+		if (conn->need_data_autocommit_stmt == s->stmt)
+			conn->need_data_autocommit_stmt = NULL;
 		s->processed++;
 		if (SQL_ERROR != retcode)
 		{
@@ -5316,6 +5807,7 @@ RETCODE spos_callback(RETCODE retcode, void *para)
 	if (!res || !opts)
 	{
 		SC_set_error(s->stmt, STMT_SEQUENCE_ERROR, "Passed res or opts for spos_callback is NULL", func);
+		LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 		return SQL_ERROR;
 	}
 	s->need_data_callback = FALSE;
@@ -5335,6 +5827,22 @@ RETCODE spos_callback(RETCODE retcode, void *para)
 				{
 					if (0 == (res->keyset[kres_ridx].status & CURS_IN_ROWSET))
 						continue;
+					/*
+					 * A deleted row stays in the rowset. A bulk update
+					 * or delete passes over it as over an ignored row;
+					 * for a single row SC_pos_update() and
+					 * SC_pos_delete() refuse it.
+					 */
+					if (0 == s->irow &&
+					    (SQL_UPDATE == s->fOption ||
+					     SQL_DELETE == s->fOption) &&
+					    0 != (res->keyset[kres_ridx].status &
+						  (CURS_SELF_DELETING | CURS_SELF_DELETED |
+						   CURS_OTHER_DELETED)))
+					{
+						s->nrow++;
+						continue;
+					}
 				}
 			}
 		}
@@ -5368,6 +5876,7 @@ RETCODE spos_callback(RETCODE retcode, void *para)
 				if (!cbdata)
 				{
 					SC_set_error(s->stmt, STMT_NO_MEMORY_ERROR, "Could not allocate memory for cbdata", func);
+					LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 					return SQL_ERROR;
 				}
 
@@ -5375,6 +5884,15 @@ RETCODE spos_callback(RETCODE retcode, void *para)
 				cbdata->need_data_callback = TRUE;
 				if (0 == enqueueNeedDataCallback(s->stmt, spos_callback, cbdata))
 					ret = SQL_ERROR;
+				/*
+				 * The application supplies the data in later calls, and may use
+				 * its other statements in between. Autocommit is off until
+				 * then, so record this statement: SC_execute() refuses the
+				 * other statements while it is recorded.
+				 */
+				else if (s->auto_commit_needed)
+					conn->need_data_autocommit_stmt = s->stmt;
+				LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 				return ret;
 			}
 			s->processed++;
@@ -5382,7 +5900,6 @@ RETCODE spos_callback(RETCODE retcode, void *para)
 		if (SQL_ERROR != ret)
 			s->nrow++;
 	}
-	conn = SC_get_conn(s->stmt);
 	if (s->auto_commit_needed &&
 	    !CC_set_autocommit(conn, TRUE) &&
 	    SQL_ERROR != ret)
@@ -5391,6 +5908,7 @@ RETCODE spos_callback(RETCODE retcode, void *para)
 		SC_set_error(s->stmt, STMT_EXEC_ERROR, "Could not commit the positioned operation", __FUNCTION__);
 		ret = SQL_ERROR;
 	}
+	LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 	if (s->irow > 0)
 	{
 		if (SQL_ADD != s->fOption && s->ridx >= 0) /* for SQLGetData */
@@ -5425,6 +5943,7 @@ PGAPI_SetPos(HSTMT hstmt,
 	CSTR func = "PGAPI_SetPos";
 	RETCODE	ret;
 	ConnectionClass	*conn;
+	int		conn_cs_count = 0;
 	SQLLEN		rowsetSize;
 	int		i;
 	UInt2		gdata_allocated;
@@ -5466,11 +5985,45 @@ PGAPI_SetPos(HSTMT hstmt,
 	}
 
 	rowsetSize = (s.stmt->transition_status == STMT_TRANSITION_EXTENDED_FETCH ? s.opts->size_of_rowset_odbc2 : s.opts->size_of_rowset);
+	/*
+	 * SQLSetPos works on the rowset of the last fetch. The application's rowset
+	 * buffers and row-status array hold that rowset. After that fetch, the
+	 * application may have set a different rowset size for the next fetch, so
+	 * use save_rowset_size, the size that the fetch saved.
+	 */
+	if (s.stmt->save_rowset_size > 0)
+		rowsetSize = s.stmt->save_rowset_size;
 	if (s.irow == 0) /* bulk operation */
 	{
 		if (SQL_POSITION == s.fOption)
 		{
 			SC_set_error(s.stmt, STMT_INVALID_CURSOR_POSITION, "Bulk Position operations not allowed.", func);
+			return SQL_ERROR;
+		}
+		/*
+		 * The options other than SQL_ADD work on the rowset that the last fetch
+		 * returned. A fetch that failed has not returned a rowset, and the row
+		 * status flags and the rowset size do not show that. last_fetch_count
+		 * is 0 after such a fetch.
+		 */
+		if (SQL_ADD != s.fOption && 0 == s.stmt->last_fetch_count)
+		{
+			SC_set_error(s.stmt, STMT_INVALID_CURSOR_POSITION,
+						 "No rowset for the bulk operation", func);
+			return SQL_ERROR;
+		}
+		/*
+		 * Only the rows that the fetch returned can be updated, deleted
+		 * or refreshed. Without any, stop here: spos_callback() compares
+		 * end_row with an unsigned row number, so -1 would not end its
+		 * loop.
+		 */
+		if (SQL_ADD != s.fOption && s.stmt->last_fetch_count < rowsetSize)
+			rowsetSize = s.stmt->last_fetch_count;
+		if (rowsetSize < 1)
+		{
+			SC_set_error(s.stmt, STMT_ROW_OUT_OF_RANGE,
+						 "The last fetch returned no rows", func);
 			return SQL_ERROR;
 		}
 		s.start_row = 0;
@@ -5509,11 +6062,26 @@ MYLOG(0, "num_cols=%d gdatainfo=%d\n", QR_NumPublicResultCols(s.res), gdata_allo
 			GETDATA_RESET(gdata[i]);
 	}
 	conn = SC_get_conn(s.stmt);
+	/*
+	 * Take the connection's lock before reading the autocommit mode, and keep
+	 * it until the mode is switched back. Without the lock, a statement that
+	 * another thread runs in between sees autocommit off. It joins this
+	 * operation's transaction and is rolled back with it.
+	 */
+	ENTER_INNER_CONN_CS(conn, conn_cs_count);
 	switch (s.fOption)
 	{
 		case SQL_UPDATE:
 		case SQL_DELETE:
 		case SQL_ADD:
+			if (NULL != conn->need_data_autocommit_stmt &&
+			    conn->need_data_autocommit_stmt != s.stmt)
+			{
+				LEAVE_INNER_CONN_CS(conn_cs_count, conn);
+				SC_set_error(s.stmt, STMT_SEQUENCE_ERROR,
+							 NEED_DATA_AUTOCOMMIT_MSG, func);
+				return SQL_ERROR;
+			}
 			if (s.auto_commit_needed = CC_does_autocommit(conn), s.auto_commit_needed)
 			{
 				/*
@@ -5533,6 +6101,7 @@ MYLOG(0, "num_cols=%d gdatainfo=%d\n", QR_NumPublicResultCols(s.res), gdata_allo
 				{
 					CC_set_autocommit(conn, TRUE);
 					s.auto_commit_needed = FALSE;
+					LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 					SC_set_error(s.stmt, STMT_EXEC_ERROR, "Could not commit before the positioned operation", func);
 					return SQL_ERROR;
 				}
@@ -5546,6 +6115,7 @@ MYLOG(0, "num_cols=%d gdatainfo=%d\n", QR_NumPublicResultCols(s.res), gdata_allo
 #define	return	DONT_CALL_RETURN_FROM_HERE???
 	/* StartRollbackState(s.stmt); */
 	ret = spos_callback(SQL_SUCCESS, &s);
+	LEAVE_INNER_CONN_CS(conn_cs_count, conn);
 #undef	return
 	if (SQL_SUCCEEDED(ret) && 0 == s.processed)
 	{
@@ -5731,6 +6301,7 @@ SC_fetch_by_bookmark(StatementClass *stmt)
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "internal AllocStmt error", __FUNCTION__);
 		return ret;
 	}
+	SC_set_rb_owner((StatementClass *) hstmt, stmt);
 	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the SELECT too */
 	((StatementClass *) hstmt)->options.stmt_timeout = stmt->options.stmt_timeout;
 	size_of_rowset = opts->size_of_rowset;
@@ -5813,6 +6384,27 @@ MYLOG(0, "i=%d bidx=" FORMAT_LEN " cached=" FORMAT_ULEN "\n", i, bidx, res->num_
 	fstmt = (StatementClass *) hstmt;
 	res = SC_get_Result(fstmt);
 	num_fields = QR_NumResultCols(res);
+	/*
+	 * The rows of the internal statement go into the application's buffers,
+	 * which received the columns of the cursor's result. An SQL_C_DEFAULT
+	 * buffer is sized for the default C type of its column in that result,
+	 * whether or not the application described the column. So the column counts
+	 * must be equal, and SC_set_expected_ctype() makes the fetch refuse a
+	 * column whose default C type differs.
+	 */
+	qres = SC_get_Curres(stmt);
+	if (num_fields != QR_NumResultCols(qres))
+	{
+		SC_set_error(stmt, STMT_RESTRICTED_DATA_TYPE_ERROR,
+			"the columns of the rows to fetch by bookmark changed",
+			__FUNCTION__);
+		ret = SQL_ERROR;
+		goto cleanup;
+	}
+	for (i = 0; i < num_fields; i++)
+		SC_set_expected_ctype(fstmt, i,
+			default_ctype(SC_get_conn(stmt), QR_get_field_type(qres, i),
+						  QR_get_atttypmod(qres, i)));
 	cached_rows = QR_get_num_cached_tuples(res);
 	if (size_of_rowset > res->count_backend_allocated)
 	{
@@ -5865,6 +6457,9 @@ MYLOG(0, "i=%d bidx=" FORMAT_LEN " cached=" FORMAT_ULEN "\n", i, bidx, res->num_
 	ret = PGAPI_ExtendedFetch(fstmt, SQL_FETCH_NEXT, 0,
 		&cRow, NULL, 0, size_of_rowset);
 	MYLOG(0, "cRow=" FORMAT_ULEN "\n", cRow);
+	/* the application reads the error on its own statement */
+	if (SQL_ERROR == ret)
+		SC_error_copy(stmt, fstmt, TRUE);
 	goto cleanup;
 
 internal_error:

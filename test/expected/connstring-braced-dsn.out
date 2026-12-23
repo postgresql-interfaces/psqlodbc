@@ -1,0 +1,4 @@
+plain: connected, database=[contrib_regression]
+plain, completed string: connected, database=[contrib_regression]
+braces: connected, database=[contrib_regression]
+braces, completed string: connected, database=[contrib_regression]

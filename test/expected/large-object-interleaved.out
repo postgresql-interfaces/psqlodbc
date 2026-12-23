@@ -1,0 +1,17 @@
+connected
+writing
+Result set:
+1	first piece of 1, second piece of 1
+2	the only piece of 2
+3	first piece of 3, second piece of 3
+reading
+row 1: first piece of 1, ...
+row 2: the only piece of 2
+row 3: first piece of 3, ...
+row 1:  second piece of 1
+row 3:  second piece of 3
+writing to a large object that is gone
+SQLPutData failed with HY000
+Result set:
+3
+disconnecting

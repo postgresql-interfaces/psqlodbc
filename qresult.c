@@ -239,6 +239,8 @@ QR_Constructor(void)
 		rv->messageref = NULL;
 		rv->command = NULL;
 		rv->notice = NULL;
+		rv->notice_len = 0;
+		rv->notice_alloc = 0;
 		rv->conn = NULL;
 		QR_nextr(rv) = NULL;
 		rv->count_backend_allocated = 0;
@@ -360,6 +362,8 @@ QR_close_result(QResultClass *self, BOOL destroy)
 			free(self->notice);
 			self->notice = NULL;
 		}
+		self->notice_len = 0;
+		self->notice_alloc = 0;
 		/* Destruct the result object in the chain */
 		next = QR_nextr(self);
 		QR_detach(self);
@@ -488,6 +492,8 @@ QR_set_notice(QResultClass *self, const char *msg)
 		free(self->notice);
 
 	self->notice = msg ? strdup(msg) : NULL;
+	self->notice_len = self->notice ? strlen(self->notice) : 0;
+	self->notice_alloc = self->notice ? self->notice_len + 1 : 0;
 }
 
 void
@@ -501,7 +507,7 @@ QR_add_notice(QResultClass *self, const char *msg)
 	addlen = strlen(msg);
 	if (message)
 	{
-		pos = strlen(message) + 1;
+		pos = self->notice_len + 1;
 		alsize = pos + addlen + 1;
 	}
 	else
@@ -509,12 +515,25 @@ QR_add_notice(QResultClass *self, const char *msg)
 		pos = 0;
 		alsize = addlen + 1;
 	}
-	if (message = realloc(message, alsize), NULL == message)
-		return;
+	/*
+	 * The server decides how many notices a statement raises, and each
+	 * one comes here. Adding one must not take time in proportion to the
+	 * text stored already, so the length is kept in notice_len rather
+	 * than measured, and the buffer grows by doubling.
+	 */
+	if (alsize > self->notice_alloc)
+	{
+		if (alsize < 2 * self->notice_alloc)
+			alsize = 2 * self->notice_alloc;
+		if (message = realloc(message, alsize), NULL == message)
+			return;
+		self->notice = message;
+		self->notice_alloc = alsize;
+	}
 	if (pos > 0)
 		message[pos - 1] = ';';
 	strncpy_null(message + pos, msg, addlen + 1);
-	self->notice = message;
+	self->notice_len = pos + addlen;
 }
 
 
@@ -673,10 +692,11 @@ QR_free_memory(QResultClass *self)
 
 
 /*
- * The atttypmod that a result's column info keeps for a column of type
- * adtid whose typmod the server reported as atttypmod: the typmod without
- * its 4-byte header, or -1 when that is negative. The typmod of the
- * date and time types listed here has no header.
+ * Returns the atttypmod that a result's column info keeps for a column of
+ * type adtid. atttypmod is the typmod that the server reported. The typmod
+ * of the types in the switch (the timestamp and time types, and bit) is
+ * kept as it is. The typmod of every other type includes a 4-byte header,
+ * so 4 is subtracted. A negative result is kept as -1.
  */
 static Int4
 column_info_atttypmod(OID adtid, Int4 atttypmod)
@@ -687,6 +707,7 @@ column_info_atttypmod(OID adtid, Int4 atttypmod)
 		case PG_TYPE_TIMESTAMP_NO_TMZONE:
 		case PG_TYPE_TIME:
 		case PG_TYPE_TIME_WITH_TMZONE:
+		case PG_TYPE_BIT:
 			break;
 		default:
 			atttypmod -= 4;
@@ -1128,24 +1149,61 @@ SQLLEN	QR_move_cursor_to_last(QResultClass *self, StatementClass *stmt)
 	QResultClass	*res;
 	SQLLEN		moved;
 	ConnectionClass	*conn = SC_get_conn(stmt);
+	int		func_cs_count = 0;
 
-	if (!QR_get_cursor(self))
+	/*
+	 * A commit on another thread may close the cursor and free its name
+	 * (CC_close_eof_cursors()). The commit does that under the connection
+	 * lock, so hold the lock while the name is read and the MOVE is sent.
+	 */
+	ENTER_INNER_CONN_CS(conn, func_cs_count);
+	if (!QR_get_cursor(self) ||
+	    (QR_once_reached_eof(self) &&
+	     self->cursTuple >= self->num_total_read))
+	{
+		CLEANUP_FUNC_CONN_CS(func_cs_count, conn);
 		return 0;
-	if (QR_once_reached_eof(self) &&
-	    self->cursTuple >= self->num_total_read)
-		return 0;
+	}
 	SPRINTF_FIXED(movecmd,
 		 "move all in \"%s\"", QR_get_cursor(self));
 	res = CC_send_query(conn, movecmd, NULL, READ_ONLY_QUERY, stmt);
+	CLEANUP_FUNC_CONN_CS(func_cs_count, conn);
 	if (!QR_command_maybe_successful(res))
 	{
 		QR_Destructor(res);
 		SC_set_error(stmt, STMT_EXEC_ERROR, "move error occurred", __FUNCTION__);
 		return (-1);
 	}
+	/*
+	 * The reply can end the transaction, for example with a ROLLBACK tag
+	 * from a hostile server. CC_clear_cursors() then closes the cursor and
+	 * marks it lost. In that case, do not use the count in the MOVE tag.
+	 * PGAPI_ExtendedFetch() and SC_pos_reload_needed() expect a result
+	 * without a cursor to have all of its num_total_read rows in the cache
+	 * and the keyset. The count can set num_total_read above the number of
+	 * rows that the cache and the keyset hold.
+	 */
+	if (!QR_get_cursor(self))
+	{
+		QR_Destructor(res);
+		SC_set_error(stmt, STMT_INVALID_CURSOR_STATE_ERROR,
+					 "The cursor was closed by the end of the transaction.",
+					 __FUNCTION__);
+		return (-1);
+	}
 	moved = (-1);
 	int status = 0;
-	if (secure_sscanf(res->command, &status, "MOVE " FORMAT_ULEN, ARG_FORMAT_ULEN(&moved)) > 0)
+	/*
+	 * The count is read as unsigned, so one that does not fit in SQLLEN
+	 * is negative here. cursTuple + moved + 1 must fit in SQLLEN as well,
+	 * or the additions below overflow; cursTuple is at least -1.
+	 */
+	const SQLLEN	sqllen_max = (SQLLEN) (((SQLULEN) -1) >> 1);
+
+	if (secure_sscanf(res->command, &status, "MOVE " FORMAT_ULEN,
+					  ARG_FORMAT_ULEN(&moved)) > 0 &&
+	    moved >= 0 &&
+	    moved < sqllen_max - (self->cursTuple > 0 ? self->cursTuple : 0))
 	{
 		moved++;
 		self->cursTuple += moved;
@@ -1154,6 +1212,12 @@ SQLLEN	QR_move_cursor_to_last(QResultClass *self, StatementClass *stmt)
 			self->num_total_read = self->cursTuple;
 			QR_set_reached_eof(self);
 		}
+	}
+	else
+	{
+		moved = (-1);	/* the callers take a negative count for an error */
+		SC_set_error(stmt, STMT_EXEC_ERROR, "move error occurred",
+					 __FUNCTION__);
 	}
 	QR_Destructor(res);
 
@@ -1281,14 +1345,19 @@ MYLOG(DETAIL_LOG_LEVEL, "moved=" FORMAT_ULEN " ? " FORMAT_ULEN "\n", moved, move
 		}
 		/*
 		 * The count in the MOVE tag must leave the wanted row among the
-		 * rows the following fetch returns, otherwise the cache offset
-		 * computed below is negative and tupleField would point in front
-		 * of the row cache. An honest server answers a backward move with
-		 * too small a count when the cursor's query has a volatile filter
-		 * (the rows no longer match on the backward scan); a hostile
-		 * server can report any count.
+		 * rows that the following fetch returns. Otherwise the cache offset
+		 * computed from the count is negative, and tupleField points in
+		 * front of the row cache. An honest server answers a backward move
+		 * with too small a count when the cursor's query has a volatile
+		 * filter: some rows do not match again on the backward scan. A
+		 * hostile server can report any count. A cursor does not move more
+		 * rows than the MOVE asked for, so a count above movement is
+		 * refused too. For a backward move, a count of 2^63 or more would
+		 * make the signed offset negative.
 		 */
-		if (QR_is_moving_backward(self) ? moved < self->move_offset : moved > self->move_offset)
+		if (moved > movement ||
+			(QR_is_moving_backward(self) ?
+			 moved < self->move_offset : moved > self->move_offset))
 		{
 			QR_Destructor(mres);
 			SC_set_error(stmt, STMT_EXEC_ERROR, "the cursor moved an unexpected number of rows", func);

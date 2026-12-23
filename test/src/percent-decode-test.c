@@ -63,6 +63,35 @@ check_pqopt_value(const char *label, const char *application_name)
 	printf("%s: ok\n", label);
 }
 
+/*
+ * Connect with the pqopt value and print the application_name that the
+ * server got.
+ */
+static void
+print_application_name(const char *label, const char *pqopt)
+{
+	SQLRETURN	rc;
+	SQLHSTMT	hstmt = SQL_NULL_HSTMT;
+	SQLCHAR		name[256];
+	SQLLEN		ind;
+	char		opts[1024];
+
+	snprintf(opts, sizeof(opts), "pqopt=%s", pqopt);
+	test_connect_ext(opts);
+	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt);
+	CHECK_CONN_RESULT(rc, "SQLAllocHandle failed", conn);
+	rc = SQLExecDirect(hstmt, (SQLCHAR *)
+					   "SELECT current_setting('application_name')", SQL_NTS);
+	CHECK_STMT_RESULT(rc, "SQLExecDirect failed", hstmt);
+	rc = SQLFetch(hstmt);
+	CHECK_STMT_RESULT(rc, "SQLFetch failed", hstmt);
+	rc = SQLGetData(hstmt, 1, SQL_C_CHAR, name, sizeof(name), &ind);
+	CHECK_STMT_RESULT(rc, "SQLGetData failed", hstmt);
+	printf("%s: application_name=%s\n", label, (char *) name);
+	SQLFreeHandle(SQL_HANDLE_STMT, hstmt);
+	test_disconnect();
+}
+
 int
 main(void)
 {
@@ -70,6 +99,18 @@ main(void)
 	check_pqopt_value("one hex digit", "%A");
 	check_pqopt_value("non-hex escape", "%G1");
 	check_pqopt_value("valid percent escape", "%20");
+	/*
+	 * The options after a %00 must reach libpq. libpq takes the last of
+	 * two values for a keyword, so the second application_name shows it.
+	 */
+	print_application_name("an option after %00",
+						   "application_name=first%00+"
+						   "application_name%3Dsecond");
+	/*
+	 * %00 must not be decoded: the NUL would cut off the rest of the value,
+	 * here the closing quote, and libpq would refuse the string.
+	 */
+	check_pqopt_value("NUL escape", "'a%00b'");
 
 	return 0;
 }

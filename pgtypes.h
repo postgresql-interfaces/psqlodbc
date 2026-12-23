@@ -93,6 +93,7 @@ const char	*sqltype_to_literal_pgcast(SQLSMALLINT fSqlType);
 
 SQLSMALLINT	pgtype_to_concise_type(const StatementClass *stmt, OID type, int col, int handle_unknown_size_as);
 SQLSMALLINT	pgtype_to_sqldesctype(const StatementClass *stmt, OID type, int col, int handle_unknown_size_as);
+int		pgtype_atttypmod(const StatementClass *stmt, int col);
 SQLSMALLINT	pgtype_to_datetime_sub(const StatementClass *stmt, OID type, int col);
 const char	*pgtype_to_name(const StatementClass *stmt, OID type, int col, BOOL auto_increment);
 

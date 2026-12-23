@@ -52,6 +52,8 @@ PGAPI_Prepare(HSTMT hstmt,
 	StatementClass *self = (StatementClass *) hstmt;
 	RETCODE	retval = SQL_SUCCESS;
 	BOOL	prepared;
+	SQLSMALLINT	*described_ctype;
+	int		described_ctype_count;
 
 	MYLOG(0, "entering...\n");
 
@@ -105,7 +107,10 @@ PGAPI_Prepare(HSTMT hstmt,
 			goto cleanup;
 	}
 
+	described_ctype = SC_take_described_ctype(self, szSqlStr, cbSqlStr,
+			&described_ctype_count);
 	SC_initialize_stmts(self, TRUE);
+	SC_put_described_ctype(self, described_ctype, described_ctype_count);
 
 	if (!szSqlStr)
 	{
@@ -160,10 +165,16 @@ PGAPI_ExecDirect(HSTMT hstmt,
 	RETCODE		result;
 	CSTR func = "PGAPI_ExecDirect";
 	const ConnectionClass	*conn = SC_get_conn(stmt);
+	SQLSMALLINT	*described_ctype;
+	int		described_ctype_count;
 
 	MYLOG(0, "entering...%x\n", flag);
 
-	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
+	described_ctype = SC_take_described_ctype(stmt, szSqlStr, cbSqlStr,
+			&described_ctype_count);
+	result = SC_initialize_and_recycle(stmt);
+	SC_put_described_ctype(stmt, described_ctype, described_ctype_count);
+	if (SQL_SUCCESS != result)
 		return result;
 	/*
 	 * A new statement starts at the first parameter row, as in
@@ -382,33 +393,51 @@ int HowToPrepareBeforeExec(StatementClass *stmt, BOOL checkOnly,
 					case SQL_BINARY:
 					case SQL_VARBINARY:
 						/*
-						 * These map to bytea whatever ByteaAsLongVarBinary
-						 * says, so only the server can tell that the
-						 * target is a large object. Only a statement the
-						 * driver prepares itself is described for this.
-						 * With server-side prepare, describing replaces
-						 * the one-shot execution, which sends the
-						 * parameter as $1::bytea, with a Parse of the
-						 * plain statement, and the server may then infer
-						 * another type, such as text for "SELECT ?".
-						 * The server can also reject the Parse, as it
-						 * does for "SELECT ? IS NULL". Inside a
-						 * transaction that error aborts it unless the
-						 * statement can be rolled back on its own. With
-						 * autocommit off, the describe opens the
-						 * transaction itself when none is open. So
-						 * without statement-level rollback, describe
-						 * only when no transaction is open and the
-						 * describe does not open one.
+						 * SQL_BINARY and SQL_VARBINARY map to bytea for
+						 * every value of ByteaAsLongVarBinary. Only the
+						 * server can tell that the target is a large
+						 * object, so the statement is described to find
+						 * that out.
 						 *
-						 * A multi-command query is not described for
-						 * this. After a rejected Parse, PGAPI_Execute()
-						 * runs the statement undescribed, and for a
-						 * multi-command query that would run its other
-						 * commands although the describe failed.
+						 * NAMED_PARSE_REQUEST (a statement prepared on the
+						 * server) is described in any transaction state.
+						 * Its plan takes the parameter's type from the
+						 * target. A value sent as binary bytea to an lo
+						 * plan is read as an oid when it has 4 bytes. The
+						 * describe sends the same Parse that the execution
+						 * sends without the describe. So the describe does
+						 * not change the plan, and it does not add an
+						 * error.
+						 *
+						 * PARSE_TO_EXEC_ONCE (a statement that runs once
+						 * with server-side prepare) is not described. Its
+						 * execution sends the parameter as $1::bytea. A
+						 * describe sends a Parse of the statement without
+						 * that cast. The server may then infer another
+						 * type, such as text for "SELECT ?".
+						 *
+						 * PREPARE_BY_THE_DRIVER is described only when a
+						 * rejected Parse cannot abort a transaction. The
+						 * server rejects the Parse of some statements, such
+						 * as "SELECT ? IS NULL". Inside a transaction that
+						 * error aborts the transaction, unless the
+						 * statement has statement-level rollback
+						 * (SC_is_rb_stmt()). With autocommit off, the
+						 * describe opens a transaction when one is not open
+						 * (CC_loves_visible_trans()). So without
+						 * statement-level rollback, describe only when a
+						 * transaction is not open and the describe does not
+						 * open one. A multi-command query is not described.
+						 * After a rejected Parse, PGAPI_Execute() runs the
+						 * statement undescribed. For a multi-command query
+						 * that would run its other commands although the
+						 * describe failed.
 						 */
-						if (0 == pgtype && conn->lobj_type > 0 &&
-						    PREPARE_BY_THE_DRIVER == how_to_prepare &&
+						if (0 != pgtype || conn->lobj_type <= 0)
+							break;
+						if (NAMED_PARSE_REQUEST == how_to_prepare)
+							nCallParse = shouldParse;
+						else if (PREPARE_BY_THE_DRIVER == how_to_prepare &&
 						    0 == stmt->multi_statement &&
 						    (SC_is_rb_stmt(stmt) ||
 						     (!CC_is_in_trans(conn) &&
@@ -845,6 +874,7 @@ MYLOG(DETAIL_LOG_LEVEL, "entering %p->external=%d\n", stmt, stmt->external);
 			ret = 1;
 	}
 
+	stmt->in_rb_call = TRUE;
 	switch (ret)
 	{
 		case 1:
@@ -909,6 +939,7 @@ SetStatementSvp(StatementClass *stmt, unsigned int option)
 	CSTR	func = "SetStatementSvp";
 	char	cmd[128];
 	ConnectionClass	*conn = SC_get_conn(stmt);
+	StatementClass	*lstmt;
 	QResultClass *res;
 	RETCODE	ret = SQL_SUCCESS_WITH_INFO;
 
@@ -932,10 +963,35 @@ SetStatementSvp(StatementClass *stmt, unsigned int option)
 	if (!stmt->external && !SC_is_rb_stmt(stmt) && !SC_is_tc_stmt(stmt))
 		StartRollbackState(stmt);
 
-	if (!stmt->lock_CC_for_rb)
+	/*
+	 * Take the connection lock here. It stays held until
+	 * DiscardStatementSvp() ends the call that owns the rollback state that
+	 * this function sets in the connection.
+	 *
+	 * stmt can be a statement that the driver allocates for its own query
+	 * during a call on another statement. That other statement is the
+	 * rb_owner of stmt. While the rb_owner is in a call (in_rb_call), the
+	 * lock is recorded in the rb_owner (lock_CC_for_rb), not in stmt. If it
+	 * were recorded in stmt, freeing stmt would release the lock while the
+	 * rollback state belongs to the call. A statement on another thread
+	 * could then run during the call.
+	 *
+	 * Some calls use an internal statement but do not end in
+	 * DiscardStatementSvp(), such as SQLGetDescField() on the IRD with
+	 * Parse=1. in_rb_call of the rb_owner is FALSE in such a call. In that
+	 * case the lock must not be recorded in the rb_owner: the call would
+	 * return with the lock held and block every other thread on the
+	 * connection. The lock is recorded in stmt instead, and stmt releases
+	 * the lock when stmt is freed.
+	 */
+	for (lstmt = stmt; lstmt->rb_owner; lstmt = lstmt->rb_owner)
+		;
+	if (!lstmt->in_rb_call)
+		lstmt = stmt;
+	if (!lstmt->lock_CC_for_rb)
 	{
 		ENTER_CONN_CS(conn);
-		stmt->lock_CC_for_rb = TRUE;
+		lstmt->lock_CC_for_rb = TRUE;
 	}
 MYLOG(DETAIL_LOG_LEVEL, " %p->accessed=%d opt=%u in_progress=%u prev=%u\n", conn, CC_accessed_db(conn), option, conn->opt_in_progress, conn->opt_previous);
 	conn->opt_in_progress &= option;
@@ -1017,6 +1073,7 @@ DiscardStatementSvp(StatementClass *stmt, RETCODE ret, BOOL errorOnly)
 	ConnectionClass	*conn = SC_get_conn(stmt);
 	StatementClass	*estmt;
 	BOOL	start_stmt = FALSE;
+	BOOL	entered_cs = FALSE;
 
 MYLOG(DETAIL_LOG_LEVEL, "entering %p->accessed=%d is_in=%d is_rb=%d is_tc=%d\n", conn, CC_accessed_db(conn),
 CC_is_in_trans(conn), SC_is_rb_stmt(stmt), SC_is_tc_stmt(stmt));
@@ -1058,6 +1115,33 @@ CC_is_in_trans(conn), SC_is_rb_stmt(stmt), SC_is_tc_stmt(stmt));
 				start_stmt = TRUE;
 			break;
 	}
+	/*
+	 * The rollback state in the connection (rbonerr, internal_svp,
+	 * opt_in_progress) belongs to the call that holds the connection lock
+	 * for it (lock_CC_for_rb, see SetStatementSvp()). A call that did not
+	 * send a query, such as SQLGetData or SQLBindCol, comes here with its
+	 * statement's lock only. It tries to take the connection lock. If
+	 * another thread holds the connection lock, the rollback state belongs
+	 * to that thread. This call must then leave the rollback state as it is
+	 * and must not send a ROLLBACK. The ROLLBACK would undo work of the
+	 * call on the other thread, and two threads would use the libpq
+	 * connection at once. If this call gets the connection lock, it holds
+	 * the lock while it reads the rollback state, sends the ROLLBACK and
+	 * clears the rollback state.
+	 */
+	if (!stmt->lock_CC_for_rb)
+	{
+		if (!TRY_ENTER_CONN_CS(conn))
+		{
+			if (start_stmt)
+			{
+				stmt->execinfo = 0;
+				stmt->in_rb_call = FALSE;
+			}
+			return ret;
+		}
+		entered_cs = TRUE;
+	}
 	if (!CC_accessed_db(conn) || !CC_is_in_trans(conn))
 		goto cleanup;
 	if (!SC_is_rb_stmt(stmt) && !SC_is_tc_stmt(stmt))
@@ -1081,7 +1165,11 @@ CC_is_in_trans(conn), SC_is_rb_stmt(stmt), SC_is_tc_stmt(stmt));
 		}
 	}
 	else if (errorOnly)
+	{
+		if (entered_cs)
+			LEAVE_CONN_CS(conn);
 		return ret;
+	}
 MYLOG(DETAIL_LOG_LEVEL, "\tret=%d\n", ret);
 cleanup:
 #ifdef NOT_USED
@@ -1091,19 +1179,29 @@ cleanup:
 	if (start_stmt || SQL_ERROR == ret)
 	{
 		stmt->execinfo = 0;
+		stmt->in_rb_call = FALSE;
 		if (SQL_ERROR != ret && CC_accessed_db(conn))
 		{
 			conn->opt_previous = conn->opt_in_progress;
 			CC_init_opt_in_progress(conn);
 		}
+		/*
+		 * Clear the rollback state while the connection lock is held. A
+		 * statement that waits for the lock must not find the rollback
+		 * point of this call marked as started (CC_started_rbpoint()).
+		 * SetStatementSvp() does not send a SAVEPOINT for such a statement,
+		 * and an error in it rolls back to the savepoint of this call.
+		 */
+		CC_start_stmt(conn);
 		if (stmt->lock_CC_for_rb)
 		{
 			stmt->lock_CC_for_rb = FALSE;
 			LEAVE_CONN_CS(conn);
 			MYLOG(DETAIL_LOG_LEVEL, " release conn_lock\n");
 		}
-		CC_start_stmt(conn);
 	}
+	if (entered_cs)
+		LEAVE_CONN_CS(conn);
 	MYLOG(DETAIL_LOG_LEVEL, "leaving %d\n", ret);
 	return ret;
 }
@@ -1119,6 +1217,7 @@ SC_setInsertedTable(StatementClass *stmt, RETCODE retval)
 	const char *cmd = stmt->statement;
 	ConnectionClass	*conn;
 	size_t	len;
+	int	entered = 0;
 
 	if (STMT_TYPE_INSERT != stmt->statement_type)
 		return;
@@ -1157,12 +1256,21 @@ SC_setInsertedTable(StatementClass *stmt, RETCODE retval)
 	while (isspace((UCHAR) *cmd)) cmd++;
 	if (!*cmd)
 		return;
+	/*
+	 * conn->schemaIns and conn->tableIns belong to the connection.
+	 * Statements on other threads replace them here and read them for
+	 * @@identity. The caller's statement lock does not stop those
+	 * statements, so hold the connection lock. Without it, one thread can
+	 * free a name while another thread reads it.
+	 */
+	ENTER_INNER_CONN_CS(conn, entered);
 	NULL_THE_NAME(conn->schemaIns);
 	NULL_THE_NAME(conn->tableIns);
 
 	eatTableIdentifiers((const UCHAR *) cmd, conn, &conn->tableIns, &conn->schemaIns);
 	if (!NAME_IS_VALID(conn->tableIns))
 		NULL_THE_NAME(conn->schemaIns);
+	CLEANUP_FUNC_CONN_CS(entered, conn);
 }
 
 /** 
@@ -1183,6 +1291,7 @@ PGAPI_Execute(HSTMT hstmt, UWORD flag)
 	IPDFields	*ipdopts;
 	SQLLEN		i, start_row, end_row;
 	BOOL	exec_end = FALSE, recycled = FALSE, recycle = TRUE;
+	BOOL	kept_lock = FALSE;
 	SQLSMALLINT	num_params;
 
 	MYLOG(0, "entering...%x %p status=%d\n", flag, stmt, stmt->status);
@@ -1210,6 +1319,18 @@ PGAPI_Execute(HSTMT hstmt, UWORD flag)
 		SC_set_error(stmt, STMT_NO_STMTSTRING, "This handle does not have a SQL statement stored in it", func);
 		MYLOG(0, "problem with handle\n");
 		return SQL_ERROR;
+	}
+	/*
+	 * Fetches from the first result of this execution are checked against
+	 * the statement's record of the default C types. A record that belongs
+	 * to a result after the first (described_later_result) is cleared
+	 * here, because the first result can have other columns. See
+	 * SC_take_described_ctype().
+	 */
+	if (stmt->described_later_result)
+	{
+		SC_clear_described_ctype(stmt);
+		stmt->described_later_result = FALSE;
 	}
 
 #define	return	DONT_CALL_RETURN_FROM_HERE???
@@ -1369,7 +1490,27 @@ MYLOG(0, "prepare=%d maybeBatch=%d exec_type=%d\n", stmt->prepare, maybeBatch, s
 				ipdopts->param_status_ptr[i] = SQL_PARAM_UNUSED;
 		}
 		if (recycle && !recycled)
+		{
+			/*
+			 * prepareParameters() can have set the rollback point of this
+			 * call and taken the connection lock for it (lock_CC_for_rb,
+			 * see SetStatementSvp()). SC_recycle_statement() releases the
+			 * lock of a statement with lock_CC_for_rb, but the rollback
+			 * point stays marked as started. So clear lock_CC_for_rb for
+			 * the recycle, and keep the lock until DiscardStatementSvp()
+			 * ends the call. Without the lock, a statement of another
+			 * thread can run between two rows. It does not set a savepoint,
+			 * because the rollback point is marked as started. When it
+			 * fails, its rollback undoes the rows sent so far. Ending the
+			 * rollback point here is not possible: the large objects that
+			 * SQLPutData() writes before the first row are rolled back to
+			 * that point when the row fails.
+			 */
+			kept_lock = stmt->lock_CC_for_rb;
+			stmt->lock_CC_for_rb = FALSE;
 			SC_recycle_statement(stmt);
+			stmt->lock_CC_for_rb = kept_lock;
+		}
 		if (isSqlServr() &&
 		    stmt->external &&
 		    0 != stmt->prepare &&
@@ -1478,6 +1619,18 @@ next_param_row:
 		 */
 		if (stmt->data_at_exec > 0)
 		{
+			/*
+			 * Release the connection lock that was kept across
+			 * SC_recycle_statement() (kept_lock) before the call returns
+			 * SQL_NEED_DATA. SQLParamData and SQLPutData may come from
+			 * another thread. They take the connection lock, and would wait
+			 * until this thread releases it.
+			 */
+			if (kept_lock && stmt->lock_CC_for_rb)
+			{
+				stmt->lock_CC_for_rb = FALSE;
+				LEAVE_CONN_CS(conn);
+			}
 			retval = SQL_NEED_DATA;
 			goto cleanup;
 		}
@@ -1543,7 +1696,17 @@ PGAPI_Transact(HENV henv,
 		}
 		for (lf = 0; lf < conn_count; lf++)
 		{
-			if (PGAPI_Transact(henv, (HDBC) conns[lf], fType) != SQL_SUCCESS)
+			RETCODE	cret;
+
+			/*
+			 * The end of the transaction closes and frees the results
+			 * of the connection's statements, which other threads
+			 * change under the connection lock (see SC_set_Result()).
+			 */
+			ENTER_CONN_CS(conns[lf]);
+			cret = PGAPI_Transact(henv, (HDBC) conns[lf], fType);
+			LEAVE_CONN_CS(conns[lf]);
+			if (cret != SQL_SUCCESS)
 			{
 				ret = SQL_ERROR;
 				break;
@@ -1646,6 +1809,7 @@ cancel_data_at_exec(StatementClass *stmt)
 	estmt->data_at_exec = -1;
 	estmt->current_exec_param = -1;
 	estmt->put_data = FALSE;
+	stmt->in_rb_call = FALSE;
 	dequeueNeedDataCallback(SQL_ERROR, stmt);
 	cancelNeedDataState(stmt);
 }
@@ -1828,11 +1992,12 @@ PGAPI_ParamData(HSTMT hstmt,
 		goto cleanup;
 	}
 
-	/* close the large object */
+	/*
+	 * The large object is complete. SQLPutData() has closed its descriptor
+	 * after each piece, so only the in-line transaction is left to end.
+	 */
 	if (estmt->lobj_fd >= 0)
 	{
-		odbc_lo_close(conn, estmt->lobj_fd);
-
 		/* commit transaction if needed */
 		if (!CC_cursor_count(conn) && CC_does_autocommit(conn))
 		{
@@ -1974,8 +2139,13 @@ PGAPI_PutData(HSTMT hstmt,
 	PutDataClass	*current_pdata;
 	char	   *putbuf, *allocbuf = NULL;
 	Int2		ctype;
+	OID			pgtype;
 	SQLLEN		putlen;
 	BOOL		lenset = FALSE, handling_lo = FALSE;
+	int		fd;
+	Int4		written;
+	int		func_cs_count = 0;
+	BOOL		lo_failed = FALSE;
 
 	MYLOG(0, "entering...\n");
 
@@ -1986,6 +2156,8 @@ PGAPI_PutData(HSTMT hstmt,
 		return SQL_ERROR;
 	}
 
+	/* The cleanup code reads conn, so every goto cleanup must follow this. */
+	conn = SC_get_conn(estmt);
 #define	return	DONT_CALL_RETURN_FROM_HERE???
 	if (SC_AcceptedCancelRequest(stmt))
 	{
@@ -2026,7 +2198,6 @@ PGAPI_PutData(HSTMT hstmt,
 	current_pdata = &(pdata->pdata[estmt->current_exec_param]);
 	ctype = current_param->CType;
 
-	conn = SC_get_conn(estmt);
 	if (ctype == SQL_C_DEFAULT)
 	{
 		ctype = sqltype_to_default_ctype(conn, current_iparam->SQLType);
@@ -2073,8 +2244,20 @@ PGAPI_PutData(HSTMT hstmt,
 			putlen = ctype_length(ctype);
 	}
 	putbuf = rgbValue;
-	handling_lo = (PIC_dsp_pgtype(conn, *current_iparam) == conn->lobj_type);
-	if (handling_lo && SQL_C_CHAR == ctype)
+	pgtype = PIC_dsp_pgtype(conn, *current_iparam);
+	/*
+	 * When lo is a domain, ResolveOneParam() sends a binary value for an
+	 * oid target as the oid of a new large object. It creates the large
+	 * object for a bound buffer. For data at execution this function must
+	 * create it. Otherwise ResolveOneParam() sends lobj_oid 0.
+	 */
+	handling_lo = (pgtype == conn->lobj_type ||
+				   (PG_TYPE_OID == pgtype && conn->lo_is_domain &&
+					(SQL_BINARY == current_iparam->SQLType ||
+					 SQL_VARBINARY == current_iparam->SQLType ||
+					 SQL_LONGVARBINARY == current_iparam->SQLType)));
+	/* A null or default indicator is not a length of text to decode. */
+	if (handling_lo && SQL_C_CHAR == ctype && putlen >= 0)
 	{
 		allocbuf = malloc(putlen / 2 + 1);
 		if (allocbuf)
@@ -2121,6 +2304,14 @@ PGAPI_PutData(HSTMT hstmt,
 				retval = SQL_ERROR;
 				goto cleanup;
 			}
+			/*
+			 * Hold the connection lock from the BEGIN until
+			 * odbc_lo_close(). Without it, a statement on another thread
+			 * can end the transaction while the descriptor is open, and the
+			 * data would be written into another large object, see
+			 * convert_lo().
+			 */
+			ENTER_INNER_CONN_CS(conn, func_cs_count);
 			/* begin transaction if needed */
 			if (!CC_is_in_trans(conn))
 			{
@@ -2137,6 +2328,7 @@ PGAPI_PutData(HSTMT hstmt,
 			if (current_pdata->lobj_oid == 0)
 			{
 				SC_set_error(stmt, STMT_EXEC_ERROR, "Couldnt create large object.", func);
+				lo_failed = TRUE;
 				retval = SQL_ERROR;
 				goto cleanup;
 			}
@@ -2147,17 +2339,34 @@ PGAPI_PutData(HSTMT hstmt,
 			 */
 			/***current_param->EXEC_buffer = (char *) &current_param->lobj_oid;***/
 
-			/* store the fd */
-			estmt->lobj_fd = odbc_lo_open(conn, current_pdata->lobj_oid, INV_WRITE);
-			if (estmt->lobj_fd < 0)
+			fd = odbc_lo_open(conn, current_pdata->lobj_oid, INV_WRITE);
+			if (fd < 0)
 			{
 				SC_set_error(stmt, STMT_EXEC_ERROR, "Couldnt open large object for writing.", func);
+				lo_failed = TRUE;
 				retval = SQL_ERROR;
 				goto cleanup;
 			}
+			/*
+			 * lobj_fd >= 0 tells PGAPI_ParamData() to end the in-line
+			 * transaction. The descriptor is closed after this piece. The
+			 * next piece opens the large object again by its oid.
+			 */
+			estmt->lobj_fd = fd;
 
-			retval = odbc_lo_write(conn, estmt->lobj_fd, putbuf, (Int4) putlen);
-			MYLOG(0, "lo_write: cbValue=" FORMAT_LEN ", wrote %d bytes\n", putlen, retval);
+			written = odbc_lo_write(conn, fd, putbuf, (Int4) putlen);
+			MYLOG(0, "lo_write: cbValue=" FORMAT_LEN ", wrote %d bytes\n",
+				  putlen, written);
+			odbc_lo_close(conn, fd);
+			if (written < 0)
+			{
+				SC_set_error(stmt, STMT_EXEC_ERROR,
+							 "Couldnt write to large object.", func);
+				lo_failed = TRUE;
+				retval = SQL_ERROR;
+				goto cleanup;
+			}
+			LEAVE_INNER_CONN_CS(func_cs_count, conn);
 		}
 		else
 		{
@@ -2190,13 +2399,78 @@ PGAPI_PutData(HSTMT hstmt,
 			retval = SQL_ERROR;
 			goto cleanup;
 		}
+		/* A null or default indicator after data is not a length. */
+		if (putlen < 0)
+		{
+			SC_set_error(stmt, STMT_INTERNAL_ERROR, "bad cbValue", func);
+			retval = SQL_ERROR;
+			goto cleanup;
+		}
 
 		/* if (current_iparam->SQLType == SQL_LONGVARBINARY) */
 		if (handling_lo)
 		{
-			/* the large object fd is in EXEC_buffer */
-			retval = odbc_lo_write(conn, estmt->lobj_fd, putbuf, (Int4) putlen);
-			MYLOG(0, "lo_write(2): cbValue = " FORMAT_LEN ", wrote %d bytes\n", putlen, retval);
+			/*
+			 * A descriptor is not kept between calls, see convert_lo():
+			 * another statement may have ended the transaction it was
+			 * opened in since the previous piece. Reopen the large object
+			 * that the first piece created, by its oid (lobj_oid), and
+			 * append to it.
+			 */
+			if (estmt->lobj_fd < 0)
+			{
+				SC_set_error(stmt, STMT_SEQUENCE_ERROR,
+							 "No large object is being written for this "
+							 "parameter", func);
+				retval = SQL_ERROR;
+				goto cleanup;
+			}
+
+			/*
+			 * Hold the connection lock until odbc_lo_close(): another
+			 * statement must not end the transaction while the descriptor
+			 * is open.
+			 */
+			ENTER_INNER_CONN_CS(conn, func_cs_count);
+			/* begin transaction if needed */
+			if (!CC_is_in_trans(conn))
+			{
+				if (!CC_begin(conn))
+				{
+					SC_set_error(stmt, STMT_EXEC_ERROR,
+								 "Could not begin (in-line) a transaction",
+								 func);
+					retval = SQL_ERROR;
+					goto cleanup;
+				}
+			}
+
+			fd = odbc_lo_open(conn, current_pdata->lobj_oid, INV_WRITE);
+			if (fd < 0)
+			{
+				SC_set_error(stmt, STMT_EXEC_ERROR,
+							 "Couldnt open large object for writing.", func);
+				lo_failed = TRUE;
+				retval = SQL_ERROR;
+				goto cleanup;
+			}
+
+			if (odbc_lo_lseek64(conn, fd, 0L, SEEK_END) < 0)
+				written = -1;
+			else
+				written = odbc_lo_write(conn, fd, putbuf, (Int4) putlen);
+			MYLOG(0, "lo_write(2): cbValue = " FORMAT_LEN
+				  ", wrote %d bytes\n", putlen, written);
+			odbc_lo_close(conn, fd);
+			if (written < 0)
+			{
+				SC_set_error(stmt, STMT_EXEC_ERROR,
+							 "Couldnt write to large object.", func);
+				lo_failed = TRUE;
+				retval = SQL_ERROR;
+				goto cleanup;
+			}
+			LEAVE_INNER_CONN_CS(func_cs_count, conn);
 
 			*current_pdata->EXEC_used += putlen;
 		}
@@ -2228,12 +2502,6 @@ PGAPI_PutData(HSTMT hstmt,
 				*current_pdata->EXEC_used = used;
 				current_pdata->EXEC_buffer = buffer;
 			}
-			else if (putlen < 0)
-			{
-				SC_set_error(stmt, STMT_INTERNAL_ERROR, "bad cbValue", func);
-				retval = SQL_ERROR;
-				goto cleanup;
-			}
 			/* a piece of length 0 is valid and appends no byte */
 		}
 	}
@@ -2241,6 +2509,22 @@ PGAPI_PutData(HSTMT hstmt,
 	retval = SQL_SUCCESS;
 cleanup:
 #undef	return
+	/*
+	 * A large-object call that failed after the BEGIN has aborted the
+	 * transaction. In autocommit mode that is the driver's in-line
+	 * transaction, so end it here, while the connection is locked.
+	 * Otherwise every later statement on the connection fails with 25P02,
+	 * and SQLEndTran cannot end the transaction. The ROLLBACK ends the
+	 * in-line transaction, so lobj_fd is reset. With lobj_fd >= 0,
+	 * SC_abandon_lo() would commit the transaction that is open when the
+	 * statement is closed, which is another transaction.
+	 */
+	if (lo_failed && CC_does_autocommit(conn))
+	{
+		CC_abort(conn);
+		estmt->lobj_fd = -1;
+	}
+	CLEANUP_FUNC_CONN_CS(func_cs_count, SC_get_conn(estmt));
 	if (allocbuf)
 		free(allocbuf);
 	/*

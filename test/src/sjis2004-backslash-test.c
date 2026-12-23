@@ -33,24 +33,21 @@
 #define OTHER_CHAR		"\x81\x40"
 
 /*
- * Return whether the server accepts standard_conforming_strings off. The
- * backslash the server reads in this character ends a literal only with
- * that setting off, and PostgreSQL 19 refuses it.
+ * Return whether the server accepts standard_conforming_strings off.
+ * PostgreSQL 19 and later refuse that setting. The backslash that the
+ * server reads in BACKSLASH_CHAR is an escape in a literal only with the
+ * setting off. The answer comes from the server's version, so that the
+ * test does not send a statement that the server refuses.
  */
 static int
 server_allows_scs_off(void)
 {
-	SQLRETURN	rc;
-	HSTMT		hstmt = SQL_NULL_HSTMT;
+	int			allowed;
 
 	test_connect();
-	rc = SQLAllocHandle(SQL_HANDLE_STMT, conn, &hstmt);
-	CHECK_CONN_RESULT(rc, "failed to allocate stmt handle", conn);
-	rc = SQLExecDirect(hstmt,
-		(SQLCHAR *) "SET standard_conforming_strings TO off", SQL_NTS);
-	SQLFreeHandle(SQL_HANDLE_STMT, hstmt);
+	allowed = server_version_lt(conn, 19, 0);
 	test_disconnect();
-	return SQL_SUCCEEDED(rc);
+	return allowed;
 }
 
 /* Run a statement on a connection to the default database, and leave it */

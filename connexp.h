@@ -44,6 +44,7 @@ enum {
 	,connected			/* read-only */
 	,prepareRequested
 	,rolledBack			/* read-only */
+	,abortedWhileEnlisted
 };
 
 /* 	PgDtc_isolate option */

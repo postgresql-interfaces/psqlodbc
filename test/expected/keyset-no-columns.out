@@ -1,0 +1,15 @@
+connected
+Scrolling a keyset-driven cursor on the table
+result columns: 2
+fetch last: ok
+fetch first: ok
+fetch next: ok
+
+Another session drops all columns of the table
+
+Scrolling a keyset-driven cursor on the table again
+result columns: 0
+fetch last: ok
+fetch first: ok
+fetch next: ok
+disconnecting

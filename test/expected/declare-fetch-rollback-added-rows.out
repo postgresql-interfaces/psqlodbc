@@ -1,0 +1,40 @@
+rollback without a savepoint
+connected
+rows from 5: 5 6 7 8 9 10 11 12
+added 88 rows
+INSERT of a duplicate id failed
+23505=ERROR: duplicate key value violates unique constraint "rollback_added_pkey"
+DETAIL: Key (id)=(1) already exists.;
+Error while executing the query
+table after rollback: 1 2 3 4 5 6 7 8 9 10 11 12
+fetching from row 5 failed
+07005=The cursor was closed by the end of the transaction.
+table after commit: 1 2 3 4 5 6 7 8 9 10 11 12
+adding a row
+adding a row failed
+07005=The cursor was closed by the end of the transaction.
+disconnecting
+rollback with a savepoint
+connected
+rows from 5: 5 6 7 8 9 10 11 12
+added 88 rows
+INSERT of a duplicate id failed
+23505=ERROR: duplicate key value violates unique constraint "rollback_added_pkey"
+DETAIL: Key (id)=(1) already exists.;
+Error while executing the query
+table after rollback: 1 2 3 4 5 6 7 8 9 10 11 12
+fetching from row 5 failed
+07005=The cursor was closed by the end of the transaction.
+table after commit: 1 2 3 4 5 6 7 8 9 10 11 12
+adding a row
+adding a row failed
+07005=The cursor was closed by the end of the transaction.
+disconnecting
+commit after ROLLBACK TO SAVEPOINT
+connected
+rows from 5: 5 6 7 8 9 10 11 12
+added 88 rows
+table after commit: 1 2 3 4 5 6 7 8 9 10 11 12
+deleting row 5
+table after delete: 1 2 3 4 6 7 8 9 10 11 12
+disconnecting

@@ -73,8 +73,12 @@ PGAPI_BindParameter(HSTMT hstmt,
 	if (apdopts->allocated < ipar)
 		extend_parameter_bindings(apdopts, ipar);
 	ipdopts = SC_get_IPDF(stmt);
-	if (ipdopts->allocated < ipar)
-		extend_iparameter_bindings(ipdopts, ipar);
+	/*
+	 * Call this even when the record is already allocated. It also raises
+	 * desc_count, and IPDSetField() and IPDGetField() refuse a record number
+	 * above desc_count.
+	 */
+	extend_iparameter_bindings(ipdopts, ipar);
 	pdata_info = SC_get_PDTI(stmt);
 	if (pdata_info->allocated < ipar)
 		extend_putdata_info(pdata_info, ipar, FALSE);
@@ -131,6 +135,7 @@ PGAPI_BindParameter(HSTMT hstmt,
 		free(pdata_info->pdata[ipar].EXEC_buffer);
 		pdata_info->pdata[ipar].EXEC_buffer = NULL;
 	}
+	pdata_info->pdata[ipar].lobj_oid = 0;
 
 	if (pcbValue && apdopts->param_offset_ptr)
 		pcbValue = LENADDR_SHIFT(pcbValue, *apdopts->param_offset_ptr);
@@ -153,6 +158,30 @@ PGAPI_BindParameter(HSTMT hstmt,
 	return SQL_SUCCESS;
 }
 
+
+/*
+ * Returns the value for BindInfoClass.described_ctype when result column icol
+ * (0-based) is bound as fCType. The value is 0 unless fCType is SQL_C_DEFAULT.
+ *
+ * An SQL_C_DEFAULT buffer is sized for the type that the column is described
+ * with. SC_get_described_ctype() gives the C type of that description. The
+ * description applies to this binding in two cases: a result is open, or
+ * the statement is prepared and is the next one to run. In any other case
+ * the next statement on the handle can be any query, and the recorded C
+ * type does not describe that query. The function then returns 0. The C
+ * type in the binding tells default_ctype_for_buffer() how long the buffer
+ * is, so a C type from another query would give the wrong length.
+ */
+SQLSMALLINT
+binding_described_ctype(const StatementClass *stmt, SQLSMALLINT fCType,
+		int icol)
+{
+	if (SQL_C_DEFAULT != fCType)
+		return 0;
+	if (NULL == SC_get_Curres(stmt) && !SC_is_prepare_statement(stmt))
+		return 0;
+	return SC_get_described_ctype(stmt, icol);
+}
 
 /** 
  * @brief a user-supplied buffer with a database column. 
@@ -308,6 +337,7 @@ MYLOG(DETAIL_LOG_LEVEL, "Bind column 0 is type %d not of type SQL_C_BOOKMARK\n",
 		opts->bindings[icol].returntype = SQL_C_CHAR;
 		opts->bindings[icol].precision = 0;
 		opts->bindings[icol].scale = 0;
+		opts->bindings[icol].described_ctype = 0;
 		if (gdata_info->gdata[icol].ttlbuf)
 			free(gdata_info->gdata[icol].ttlbuf);
 		gdata_info->gdata[icol].ttlbuf = NULL;
@@ -322,6 +352,8 @@ MYLOG(DETAIL_LOG_LEVEL, "Bind column 0 is type %d not of type SQL_C_BOOKMARK\n",
 		opts->bindings[icol].used =
 		opts->bindings[icol].indicator = pcbValue;
 		opts->bindings[icol].returntype = fCType;
+		opts->bindings[icol].described_ctype =
+			binding_described_ctype(stmt, fCType, icol);
 		opts->bindings[icol].precision = 0;
 		switch (fCType)
 		{
@@ -546,6 +578,7 @@ create_empty_bindings(int num_columns)
 		new_bindings[i].returntype = SQL_C_DEFAULT;
 		new_bindings[i].precision = 0;
 		new_bindings[i].scale = 0;
+		new_bindings[i].described_ctype = 0;
 		new_bindings[i].dummy_data = 0;
 	}
 
@@ -607,6 +640,7 @@ extend_iparameter_bindings(IPDFields *self, int num_params)
 				free(self->parameters);
 			self->parameters = NULL;
 			self->allocated = 0;
+			self->desc_count = 0;
 			return;
 		}
 		pg_memset(&new_bindings[self->allocated], 0,
@@ -615,6 +649,9 @@ extend_iparameter_bindings(IPDFields *self, int num_params)
 		self->parameters = new_bindings;
 		self->allocated = num_params;
 	}
+	/* every record up to num_params is one the application can see */
+	if (self->desc_count < num_params)
+		self->desc_count = num_params;
 
 	MYLOG(0, "leaving %p\n", self->parameters);
 }
@@ -655,7 +692,12 @@ reset_a_iparameter_binding(IPDFields *self, int ipar)
 	self->parameters[ipar].decimal_digits = 0;
 	self->parameters[ipar].precision = 0;
 	self->parameters[ipar].scale = 0;
-	PIC_set_pgtype(self->parameters[ipar], 0);
+	/*
+	 * PGType is kept. It is not a part of the binding but the type the
+	 * server described for the parameter of the statement's plan, and a
+	 * prepared statement is not described again. SC_initialize_stmts()
+	 * clears it with the statement text.
+	 */
 }
 
 int
@@ -744,6 +786,14 @@ PDATA_free_params(PutDataInfo *pdata, char option)
 			free(pdata->pdata[i].EXEC_buffer);
 			pdata->pdata[i].EXEC_buffer = NULL;
 		}
+		/*
+		 * SQLPutData wrote this large object for the execution that ends here,
+		 * so forget its oid. ResolveOneParam() sends lobj_oid for a
+		 * data-at-execution parameter without an EXEC_buffer. If the oid is
+		 * kept, a later execution that does not put data for the parameter
+		 * sends this large object again.
+		 */
+		pdata->pdata[i].lobj_oid = 0;
 	}
 
 	if (option == STMT_FREE_PARAMS_ALL)
@@ -773,6 +823,7 @@ IPD_free_params(IPDFields *ipdopts, char option)
 		free(ipdopts->parameters);
 		ipdopts->parameters = NULL;
 		ipdopts->allocated = 0;
+		ipdopts->desc_count = 0;
 	}
 
 	MYLOG(0, "leaving\n");
@@ -865,6 +916,7 @@ reset_a_column_binding(ARDFields *self, int icol)
 		self->bindings[icol].used =
 		self->bindings[icol].indicator = NULL;
 		self->bindings[icol].returntype = SQL_C_CHAR;
+		self->bindings[icol].described_ctype = 0;
 	}
 }
 

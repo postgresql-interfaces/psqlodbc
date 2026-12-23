@@ -10,6 +10,35 @@
 <h1>psqlODBC release notes</h1>
 <hr>
 <ol type="1">
+ <h2><a id="18.00.0010">psqlODBC 18.00.0010 Release</a></h2>
+ This release fixes the following vulnerabilities. All releases before 18.00.0010 are affected unless an entry gives a narrower range.<br />
+ Changes:<br />
+ <li>
+  SQLSetPos updates or deletes the wrong row (CVE-2026-159032, <a href="https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-6w5r-hr79-gjj9">GHSA-6w5r-hr79-gjj9</a>, CVSS 3.1 4.8 Medium)
+ </li>
+ <li>
+  Connections without TLS or to another host, and passwords in the debug log (CVE-2026-159033, <a href="https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-5xx6-75h6-rwr2">GHSA-5xx6-75h6-rwr2</a>, CVSS 3.1 6.8 Medium)
+ </li>
+ <li>
+  Applications read or write a large object other than the one intended (CVE-2026-159034, <a href="https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-mp53-gcm5-x82x">GHSA-mp53-gcm5-x82x</a>, CVSS 3.1 6.8 Medium)
+ </li>
+ <li>
+  Crashes, hangs and buffer overflows with very large or unexpected input (CVE-2026-159035, <a href="https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-7f4h-7w7f-mqgr">GHSA-7f4h-7w7f-mqgr</a>, CVSS 3.1 6.4 Medium)
+ </li>
+ <li>
+  MSDTC transactions resolved wrongly, and Windows log files other users can read (CVE-2026-159036, <a href="https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-x4gr-xprw-vhc7">GHSA-x4gr-xprw-vhc7</a>, CVSS 3.1 7.0 High)
+ </li>
+ <li>
+  Buffer overflows with SQL_C_DEFAULT bindings (incomplete fix for CVE-2026-136512) (CVE-2026-159037, <a href="https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-7f22-hhmq-j3g2">GHSA-7f22-hhmq-j3g2</a>, CVSS 3.1 7.5 High)
+ </li>
+ <li>
+  Memory corruption and lost writes when threads share a connection (CVE-2026-159038, <a href="https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-rjwj-v59p-8x69">GHSA-rjwj-v59p-8x69</a>, CVSS 3.1 7.5 High)
+ </li>
+ <li>
+  Out-of-bounds access, use after free and double free in keyset and scrollable cursors (CVE-2026-159039, <a href="https://github.com/postgresql-interfaces/psqlodbc/security/advisories/GHSA-f5r8-8qp3-3jpr">GHSA-f5r8-8qp3-3jpr</a>, CVSS 3.1 8.1 High)
+ </li>
+ This release also changes driver behaviour that an application can see, and fixes other bugs. The <a href="https://odbc.postgresql.org/changelog/">changelog</a> lists those changes.<br />
+ <hr>
  <h2><a id="18.00.0009">psqlODBC 18.00.0009 Release</a></h2>
  This release fixes the following vulnerabilities. All releases before 18.00.0009 are affected unless an entry gives a narrower range.<br />
  Changes:<br />

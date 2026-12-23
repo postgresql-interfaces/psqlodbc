@@ -1,0 +1,60 @@
+connected
+-- bulk SQL_DELETE after the last row was deleted
+rows in the rowset: 10 11 12
+SQLSetPos: SQL_SUCCESS
+rows in the table afterwards
+Result set:
+999=new
+-- bulk SQL_UPDATE after the last row was deleted
+rows in the rowset: 10 11 12
+SQLSetPos: SQL_SUCCESS
+rows in the table afterwards
+Result set:
+10=changed 11=changed 999=new
+-- SQL_DELETE of the deleted row
+rows in the rowset: 10 11 12
+SQLSetPos: SQL_ERROR HY109
+rows in the table afterwards
+Result set:
+10=old 11=old 999=new
+-- SQL_UPDATE of the deleted row
+rows in the rowset: 10 11 12
+SQLSetPos: SQL_ERROR HY109
+rows in the table afterwards
+Result set:
+10=old 11=old 999=new
+-- SQL_DELETE of a row whose delete was rolled back
+rows in the rowset: 10 11 12
+SQLSetPos: SQL_SUCCESS
+rows in the table afterwards
+Result set:
+10=old 11=old
+-- SQL_DELETE_BY_BOOKMARK of the deleted row
+bookmarked row: 12
+SQLBulkOperations: SQL_ERROR HY109
+rows in the table afterwards
+Result set:
+10=old 11=old 999=new
+-- SQL_UPDATE_BY_BOOKMARK of the deleted row
+bookmarked row: 12
+SQLBulkOperations: SQL_ERROR HY109
+rows in the table afterwards
+Result set:
+10=old 11=old 999=new
+disconnecting
+connected
+-- SQL_DELETE_BY_BOOKMARK of the deleted row, declare/fetch
+bookmarked row: 12
+row in the rowset: 1
+SQLBulkOperations: SQL_ERROR HY109
+rows in the table afterwards
+Result set:
+10=old 11=old 999=new
+-- SQL_UPDATE_BY_BOOKMARK of the deleted row, declare/fetch
+bookmarked row: 12
+row in the rowset: 1
+SQLBulkOperations: SQL_ERROR HY109
+rows in the table afterwards
+Result set:
+10=old 11=old 999=new
+disconnecting

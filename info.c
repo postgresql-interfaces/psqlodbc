@@ -1614,7 +1614,11 @@ PGAPI_GetFunctions(HDBC hdbc,
 char *
 identifierEscape(const SQLCHAR *src, SQLLEN srclen, const ConnectionClass *conn, char *buf, size_t bufsize, BOOL double_quote)
 {
-	int	i, outlen, complete;
+	/*
+	 * size_t, not int: the length of an SQL_NTS name is not limited, and an int
+	 * index overflows for a name longer than INT_MAX bytes.
+	 */
+	size_t	i, outlen, complete;
 	UCHAR	tchar;
 	char	*dest = NULL, escape_ch = CC_get_escape(conn);
 	encoded_str	encstr;
@@ -1649,14 +1653,14 @@ MYLOG(0, "entering in=%.*s(" FORMAT_LEN ")\n", (int) srclen, src, srclen);
 		 */
 		size_t	reserve = (double_quote ? 1u : 0u) + 1u;	/* closing quote + NUL */
 
-		if (double_quote && (size_t) outlen + reserve < bufsize)
+		if (double_quote && outlen + reserve < bufsize)
 			dest[outlen++] = IDENTIFIER_QUOTE;
 		complete = outlen;
 		/*
 		 * src may be a counted string without a terminator, so fetch
 		 * the next byte only after checking i < srclen.
 		 */
-		for (i = 0; i < srclen && (size_t) outlen + 2 + reserve <= bufsize; i++)
+		for (i = 0; i < (size_t) srclen && outlen + 2 + reserve <= bufsize; i++)
 		{
 			if (ENCODE_STATUS(encstr) <= 1)
 				complete = outlen;	/* the next byte starts a character */
@@ -1687,7 +1691,7 @@ MYLOG(0, "entering in=%.*s(" FORMAT_LEN ")\n", (int) srclen, src, srclen);
 			dest[outlen++] = IDENTIFIER_QUOTE;
 		dest[outlen] = '\0';
 	}
-MYLOG(0, "leaving output=%s(%d)\n", dest, outlen);
+MYLOG(0, "leaving output=%s(" FORMAT_SIZE_T ")\n", dest, outlen);
 	return dest;
 }
 
@@ -1712,11 +1716,17 @@ simpleCatalogEscape(const SQLCHAR *src, SQLLEN srclen, const ConnectionClass *co
 
 /*
  *	PostgreSQL needs 2 '\\' to escape '_' and '%'.
+ *
+ *	Returns NULL when the caller did not pass a pattern. When it passed one that
+ *	cannot be escaped, returns NULL and sets *failed: the caller must report
+ *	that, because its query would otherwise search without the pattern.
  */
 static char	*
-adjustLikePattern(const SQLCHAR *src, int srclen, const ConnectionClass *conn)
+adjustLikePattern(const SQLCHAR *src, int srclen, const ConnectionClass *conn,
+				  BOOL *failed)
 {
 	int	i, outlen, complete;
+	size_t	len;
 	UCHAR	tchar;
 	char	*dest = NULL, escape_in_literal = CC_get_escape(conn);
 	BOOL	escape_in = FALSE;
@@ -1725,15 +1735,35 @@ adjustLikePattern(const SQLCHAR *src, int srclen, const ConnectionClass *conn)
 	if (!src || srclen == SQL_NULL_DATA)
 		return dest;
 	else if (srclen == SQL_NTS)
-		srclen = (int) strlen((char *) src);
+		len = strlen((char *) src);
 	/* if (srclen <= 0) */
-	if (srclen < 0)
+	else if (srclen < 0)
 		return dest;
+	else
+		len = (size_t) srclen;
+	/*
+	 * The output needs at most four bytes per input byte, and the NUL. That
+	 * size is computed as an int, and the length of an SQL_NTS pattern is not
+	 * limited. Refuse a pattern whose output size is above INT_MAX: the int
+	 * would overflow and the buffer would be too small. The server cannot
+	 * receive such a pattern either, because the length field of a query
+	 * message is a 32-bit integer.
+	 */
+	if (len > (size_t) ((INT_MAX - 1) / 4))
+	{
+		*failed = TRUE;
+		return NULL;
+	}
+	srclen = (int) len;
 MYLOG(0, "entering in=%.*s(%d)\n", srclen, src, srclen);
 	encoded_str_constr(&encstr, CC_get_client_encoding_code(conn),
 					   (char *) src);
 	dest = malloc(4 * srclen + 1);
-	if (!dest) return NULL;
+	if (!dest)
+	{
+		*failed = TRUE;
+		return NULL;
+	}
 	for (i = 0, outlen = 0, complete = 0; i < srclen; i++)
 	{
 		if (ENCODE_STATUS(encstr) <= 1)
@@ -1901,12 +1931,14 @@ PGAPI_CatalogObjectExists(HSTMT hstmt, BOOL procedure,
 	char	*escSchemaName, *escObjectName;
 	const char	*op_string;
 	BOOL	search_pattern = (0 == (flag & PODBC_NOT_SEARCH_PATTERN));
-	BOOL	exists = TRUE;
+	BOOL	exists = TRUE, esc_failed = FALSE;
 
 	if (search_pattern)
 	{
-		escSchemaName = adjustLikePattern(szSchemaName, cbSchemaName, conn);
-		escObjectName = adjustLikePattern(szObjectName, cbObjectName, conn);
+		escSchemaName = adjustLikePattern(szSchemaName, cbSchemaName, conn,
+										  &esc_failed);
+		escObjectName = adjustLikePattern(szObjectName, cbObjectName, conn,
+										  &esc_failed);
 	}
 	else
 	{
@@ -1940,14 +1972,15 @@ PGAPI_CatalogObjectExists(HSTMT hstmt, BOOL procedure,
 			" and n.nspname operator(pg_catalog.=) pg_catalog.current_schema()",
 			escSchemaName, IS_VALID_NAME(escObjectName));
 	appendPQExpBufferStr(&query, " limit 1");
-	if (!PQExpBufferDataBroken(query))
+	/* A pattern that cannot be escaped counts as a query that fails. */
+	if (!esc_failed && !PQExpBufferDataBroken(query))
 	{
 		res = CC_send_query(conn, query.data, NULL, READ_ONLY_QUERY, stmt);
 		if (QR_command_maybe_successful(res))
 			exists = (QR_get_num_total_tuples(res) > 0);
 		QR_Destructor(res);
-		termPQExpBuffer(&query);
 	}
+	termPQExpBuffer(&query);
 	if (escSchemaName)
 		free(escSchemaName);
 	if (escObjectName)
@@ -2099,7 +2132,7 @@ PGAPI_Tables(HSTMT hstmt,
 	SQLSMALLINT		internal_asis_type = SQL_C_CHAR, cbSchemaName;
 	const char	*like_or_eq, *op_string;
 	const SQLCHAR *szSchemaName;
-	BOOL		search_pattern;
+	BOOL		search_pattern, esc_failed = FALSE;
 	BOOL		list_cat = FALSE, list_schemas = FALSE, list_table_types = FALSE, list_some = FALSE;
 	SQLLEN		cbRelname, cbRelkind, cbSchName;
 	EnvironmentClass *env;
@@ -2134,6 +2167,7 @@ PGAPI_Tables(HSTMT hstmt,
 	}
 	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
 	tbl_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
+	SC_set_rb_owner(tbl_stmt, stmt);
 	szSchemaName = szTableOwner;
 	cbSchemaName = cbTableOwner;
 
@@ -2142,8 +2176,10 @@ PGAPI_Tables(HSTMT hstmt,
 	if (search_pattern)
 	{
 		like_or_eq = likeop;
-		escCatName = adjustLikePattern(szTableQualifier, cbTableQualifier, conn);
-		escTableName = adjustLikePattern(szTableName, cbTableName, conn);
+		escCatName = adjustLikePattern(szTableQualifier, cbTableQualifier, conn,
+									   &esc_failed);
+		escTableName = adjustLikePattern(szTableName, cbTableName, conn,
+										 &esc_failed);
 	}
 	else
 	{
@@ -2155,7 +2191,8 @@ retry_public_schema:
 	if (escSchemaName)
 		free(escSchemaName);
 	if (search_pattern)
-		escSchemaName = adjustLikePattern(szSchemaName, cbSchemaName, conn);
+		escSchemaName = adjustLikePattern(szSchemaName, cbSchemaName, conn,
+										  &esc_failed);
 	else
 		escSchemaName = simpleCatalogEscape(szSchemaName, cbSchemaName, conn);
 	/*
@@ -2324,7 +2361,7 @@ retry_public_schema:
 	else
 		appendPQExpBufferStr(&tables_query, " and n.oid = relnamespace order by nspname, relname");
 
-	if (PQExpBufferDataBroken(tables_query))
+	if (PQExpBufferDataBroken(tables_query) || esc_failed)
 	{
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Out of memory in PGAPI_Tables()", func);
 		goto cleanup;
@@ -2653,6 +2690,7 @@ PGAPI_Columns(HSTMT hstmt,
 				relhasrules[MAX_INFO_STRING], relkind[8] = "", attidentity[2];
 	char	*escSchemaName = NULL, *escTableName = NULL, *escColumnName = NULL;
 	BOOL	search_pattern = TRUE, search_by_ids, relisaview, show_oid_column, row_versioning;
+	BOOL	esc_failed = FALSE;
 	/*
 	 * The row version column is asked for by name, as a search pattern.
 	 * XMIN_NAME is not an ordinary column, so a search for it finds no row
@@ -2742,8 +2780,10 @@ PGAPI_Columns(HSTMT hstmt,
 		if (search_pattern)
 		{
 			like_or_eq = likeop;
-			escTableName = adjustLikePattern(szTableName, cbTableName, conn);
-			escColumnName = adjustLikePattern(szColumnName, cbColumnName, conn);
+			escTableName = adjustLikePattern(szTableName, cbTableName, conn,
+											 &esc_failed);
+			escColumnName = adjustLikePattern(szColumnName, cbColumnName, conn,
+											  &esc_failed);
 		}
 		else
 		{
@@ -2761,7 +2801,8 @@ retry_public_schema:
 		if (escSchemaName)
 			free(escSchemaName);
 		if (search_pattern)
-			escSchemaName = adjustLikePattern(szSchemaName, cbSchemaName, conn);
+			escSchemaName = adjustLikePattern(szSchemaName, cbSchemaName, conn,
+											  &esc_failed);
 		else
 			escSchemaName = simpleCatalogEscape(szSchemaName, cbSchemaName, conn);
 	}
@@ -2808,7 +2849,7 @@ retry_public_schema:
 		" on t.oid operator(pg_catalog.=) a.atttypid) left outer join pg_attrdef d"
 		" on a.atthasdef and d.adrelid operator(pg_catalog.=) a.attrelid and d.adnum operator(pg_catalog.=) a.attnum");
 	appendPQExpBufferStr(&columns_query, " order by n.nspname, c.relname, attnum");
-	if (PQExpBufferDataBroken(columns_query))
+	if (PQExpBufferDataBroken(columns_query) || esc_failed)
 	{
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Out of memory in PGAPI_Columns()", func);
 		goto cleanup;
@@ -2821,6 +2862,7 @@ retry_public_schema:
 	}
 	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
 	col_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
+	SC_set_rb_owner(col_stmt, stmt);
 
 	MYLOG(0, "col_stmt operator(pg_catalog.=) %p\n", col_stmt);
 
@@ -3273,6 +3315,45 @@ cleanup:
 	return ret;
 }
 
+/*
+ *	Add a row for a key column to the result of SQLSpecialColumns.
+ *	The type and the sizes are derived as PGAPI_Columns() does.
+ */
+static void
+add_tuple_for_key_column(TupleField *tuple, const ConnectionClass *conn,
+		const char *colname, OID the_type, const char *typname,
+		int atttypmod, OID basetype, int typtypmod)
+{
+	if (the_type = pg_true_type(conn, the_type, basetype), the_type == basetype)
+		atttypmod = typtypmod;
+	/* Subtract the header length */
+	switch (the_type)
+	{
+		case PG_TYPE_DATETIME:
+		case PG_TYPE_TIMESTAMP_NO_TMZONE:
+		case PG_TYPE_TIME:
+		case PG_TYPE_TIME_WITH_TMZONE:
+		case PG_TYPE_BIT:
+			break;
+		default:
+			if (atttypmod >= 4)
+				atttypmod -= 4;
+	}
+
+	set_tuplefield_null(&tuple[SPECOLS_SCOPE]);
+	set_tuplefield_string(&tuple[SPECOLS_COLUMN_NAME], colname);
+	set_tuplefield_int2(&tuple[SPECOLS_DATA_TYPE],
+		PGTYPE_ATTR_TO_CONCISE_TYPE(conn, the_type, atttypmod));
+	set_tuplefield_string(&tuple[SPECOLS_TYPE_NAME], typname);
+	set_columns_size(&tuple[SPECOLS_COLUMN_SIZE],
+		PGTYPE_ATTR_COLUMN_SIZE(conn, the_type, atttypmod));
+	set_columns_size(&tuple[SPECOLS_BUFFER_LENGTH],
+		PGTYPE_ATTR_BUFFER_LENGTH(conn, the_type, atttypmod));
+	set_nullfield_int2(&tuple[SPECOLS_DECIMAL_DIGITS],
+		PGTYPE_ATTR_DECIMAL_DIGITS(conn, the_type, atttypmod));
+	set_tuplefield_int2(&tuple[SPECOLS_PSEUDO_COLUMN], SQL_PC_NOT_PSEUDO);
+}
+
 /**  @brief Retrieve the primary or unique key columns for the specified table
  * 
  * @param conn ConnectionClass
@@ -3280,7 +3361,8 @@ cleanup:
  * @param szTableName Table name
  * @param szTableQualifier Schema name
  * @param szSchemaName Schema name
- * @return QResultClass
+ * @return QResultClass with a row for each key column: its name, type oid,
+ *  type name and atttypmod and, for a domain, the base type and its typmod
  */
 static QResultClass *
 findPrimaryOrUnique(ConnectionClass *conn, StatementClass * stmt, const char *escTableName, const char *escSchemaName, bool primaryOrUnique) {
@@ -3293,20 +3375,15 @@ findPrimaryOrUnique(ConnectionClass *conn, StatementClass * stmt, const char *es
 	 */
 
 	initPQExpBuffer(&columns_query);
-	printfPQExpBuffer(&columns_query, "select NULL as \"SCOPE\","
-										"a.attname AS \"COLUMN_NAME\","
-										"t.typname AS \"DATA_TYPE\","
-										"t.typname AS \"TYPE_NAME\","
-										"t.typlen AS \"COLUMN_SIZE\","
-										"a.attlen AS \"BUFFER_LENGTH\","
-										"case "
-										"when t.typname = 'numeric' then"
-											" case when a.atttypmod > -1 then 6"
-											" else a.atttypmod::int4"
-											" end"
-										" else 0"
-										" end AS \"DECIMAL_DIGITS\","
-										"1 AS \"PSEUDO_COLUMN\" "
+	/*
+	 * Only what identifies the key columns and their types is selected.
+	 * The caller builds the rows of the SQLSpecialColumns result from it.
+	 */
+	printfPQExpBuffer(&columns_query, "select a.attname, a.atttypid, "
+										"t.typname, a.atttypmod, "
+										"case t.typtype when 'd' "
+										"then t.typbasetype else 0 end, "
+										"t.typtypmod "
 									"FROM pg_class c "
 									"INNER JOIN pg_namespace n ON n.oid = c.relnamespace "
 									"INNER JOIN pg_attribute a ON a.attrelid = c.oid "
@@ -3459,6 +3536,7 @@ retry_public_schema:
 	}
 	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
 	col_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
+	SC_set_rb_owner(col_stmt, stmt);
 
 	MYLOG(0, "col_stmt = %p\n", col_stmt);
 
@@ -3596,25 +3674,53 @@ retry_public_schema:
 				set_tuplefield_int2(&tuple[SPECOLS_DECIMAL_DIGITS], PGTYPE_ATTR_DECIMAL_DIGITS(conn, the_type, atttypmod));
 				set_tuplefield_int2(&tuple[SPECOLS_PSEUDO_COLUMN], SQL_PC_PSEUDO);
 			} else {			
+				QResultClass	*keys;
+				SQLLEN		i, nkeys;
+
 				// look for primary first
-				res = findPrimaryOrUnique(conn, stmt, escTableName, escSchemaName, TRUE);
-				if (!QR_command_maybe_successful(res))
+				keys = findPrimaryOrUnique(conn, stmt, escTableName,
+										   escSchemaName, TRUE);
+				if (!QR_command_maybe_successful(keys))
 				{
+					QR_Destructor(keys);
 					SC_set_error(stmt, STMT_EXEC_ERROR, "PGAPI_Special query error", func);
 					goto cleanup;
 				}
-				if (0 == QR_get_num_total_tuples(res))
+				if (0 == QR_get_num_total_tuples(keys))
 				{
 					// didn't find primary now look for uniaue
-					res = findPrimaryOrUnique(conn, stmt, escTableName, escSchemaName, FALSE);
-					if (!QR_command_maybe_successful(res))
+					QR_Destructor(keys);
+					keys = findPrimaryOrUnique(conn, stmt, escTableName,
+											   escSchemaName, FALSE);
+					if (!QR_command_maybe_successful(keys))
 					{
+						QR_Destructor(keys);
 						SC_set_error(stmt, STMT_EXEC_ERROR, "PGAPI_Special query error", func);
 						goto cleanup;
 					}
 				}
 
-				SC_set_Result(stmt, res);
+				/*
+				 * Add the key columns to the result res, as the
+				 * other branches do. Returning the reply to the
+				 * catalog query as the result would leave the types
+				 * of its columns to the server, while applications
+				 * size their buffers for the types ODBC defines.
+				 */
+				nkeys = QR_get_num_total_tuples(keys);
+				for (i = 0; i < nkeys; i++)
+				{
+					tuple = QR_AddNew(res);
+
+					add_tuple_for_key_column(tuple, conn,
+						QR_get_value_backend_text(keys, i, 0),
+						(OID) QR_get_value_backend_int(keys, i, 1, NULL),
+						QR_get_value_backend_text(keys, i, 2),
+						QR_get_value_backend_int(keys, i, 3, NULL),
+						(OID) QR_get_value_backend_int(keys, i, 4, NULL),
+						QR_get_value_backend_int(keys, i, 5, NULL));
+				}
+				QR_Destructor(keys);
 			}
 		}
 		else if (fColType == SQL_ROWVER)
@@ -3747,7 +3853,7 @@ PGAPI_Statistics(HSTMT hstmt,
 	if (!table_name)
 	{
 		SC_set_error(stmt, STMT_INVALID_NULL_ARG, "The table name is required", func);
-		return result;
+		return SQL_ERROR;
 	}
 	conn = SC_get_conn(stmt);
 	ci = &(conn->connInfo);
@@ -3819,6 +3925,7 @@ PGAPI_Statistics(HSTMT hstmt,
 	}
 	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
 	col_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
+	SC_set_rb_owner(col_stmt, stmt);
 
 	/*
 	 * table_name parameter cannot contain a string search pattern.
@@ -3900,6 +4007,7 @@ PGAPI_Statistics(HSTMT hstmt,
 	}
 	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
 	indx_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
+	SC_set_rb_owner(indx_stmt, stmt);
 
 	/* TableName cannot contain a string search pattern */
 	escTableName = simpleCatalogEscape((SQLCHAR *) table_name, SQL_NTS, conn);
@@ -4261,7 +4369,7 @@ PGAPI_ColumnPrivileges(HSTMT hstmt,
 	char	*escSchemaName = NULL, *escTableName = NULL, *escColumnName = NULL;
 	const char	*like_or_eq, *op_string, *eq_string;
 	PQExpBufferData	column_query = {0};
-	BOOL	search_pattern;
+	BOOL	search_pattern, esc_failed = FALSE;
 	QResultClass	*res = NULL;
 
 	MYLOG(0, "entering...\n");
@@ -4282,7 +4390,8 @@ PGAPI_ColumnPrivileges(HSTMT hstmt,
 	if (search_pattern)
 	{
 		like_or_eq = likeop;
-		escColumnName = adjustLikePattern(szColumnName, cbColumnName, conn);
+		escColumnName = adjustLikePattern(szColumnName, cbColumnName, conn,
+										  &esc_failed);
 	}
 	else
 	{
@@ -4306,7 +4415,7 @@ PGAPI_ColumnPrivileges(HSTMT hstmt,
 		appendPQExpBuffer(&column_query, " and table_name %s'%s'", eq_string, escTableName);
 	if (escColumnName)
 		appendPQExpBuffer(&column_query, " and column_name %s'%s'", op_string, escColumnName);
-	if (PQExpBufferDataBroken(column_query))
+	if (PQExpBufferDataBroken(column_query) || esc_failed)
 	{
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Out of memory in PGAPI_ColumnPriviles()", func);
 		goto cleanup;
@@ -4445,6 +4554,7 @@ PGAPI_PrimaryKeys(HSTMT hstmt,
 	}
 	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
 	tbl_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
+	SC_set_rb_owner(tbl_stmt, stmt);
 
 #ifdef	UNICODE_SUPPORT
 	if (CC_is_in_unicode_driver(conn))
@@ -4747,7 +4857,8 @@ getClientColumnName(ConnectionClass *conn, UInt4 relid, char *serverColumnName, 
 	if (!conn->server_encoding)
 		return ret;
 	SPRINTF_FIXED(query, "SET CLIENT_ENCODING TO '%s'", conn->server_encoding);
-	bError = (!QR_command_maybe_successful((res = CC_send_query(conn, query, NULL, flag, NULL))));
+	res = CC_send_query(conn, query, NULL, flag, NULL);
+	bError = !QR_command_maybe_successful(res);
 	QR_Destructor(res);
 	eq_string = gen_opestr(eqop, conn);
 	if (!bError && continueExec)
@@ -4771,7 +4882,8 @@ getClientColumnName(ConnectionClass *conn, UInt4 relid, char *serverColumnName, 
 	continueExec = (continueExec && !bError);
 	/* restore the client encoding */
 	SPRINTF_FIXED(query, "SET CLIENT_ENCODING TO '%s'", conn->original_client_encoding);
-	bError = (!QR_command_maybe_successful((res = CC_send_query(conn, query, NULL, flag, NULL))));
+	res = CC_send_query(conn, query, NULL, flag, NULL);
+	bError = !QR_command_maybe_successful(res);
 	QR_Destructor(res);
 	if (bError || !continueExec)
 		return ret;
@@ -4962,6 +5074,7 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 	}
 	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
 	tbl_stmt->options.stmt_timeout = stmt->options.stmt_timeout;
+	SC_set_rb_owner(tbl_stmt, stmt);
 
 #define	return	DONT_CALL_RETURN_FROM_HERE???
 
@@ -5148,6 +5261,7 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 		/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
 		((StatementClass *) hpkey_stmt)->options.stmt_timeout =
 			stmt->options.stmt_timeout;
+		SC_set_rb_owner((StatementClass *) hpkey_stmt, stmt);
 
 		keyresult = PGAPI_BindCol(hpkey_stmt, 4, internal_asis_type,
 								  pkey, sizeof(pkey), NULL);
@@ -5485,6 +5599,7 @@ PGAPI_ForeignKeys_old(HSTMT hstmt,
 		/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
 		((StatementClass *) hpkey_stmt)->options.stmt_timeout =
 			stmt->options.stmt_timeout;
+		SC_set_rb_owner((StatementClass *) hpkey_stmt, stmt);
 		keyresult = PGAPI_BindCol(hpkey_stmt, 6, internal_asis_type,
 				pkname, sizeof(pkname), NULL);
 		if (keyresult != SQL_SUCCESS)
@@ -5765,7 +5880,7 @@ PGAPI_ProcedureColumns(HSTMT hstmt,
 	OID			pgtype;
 	Int4		paramcount, column_size, i, j;
 	RETCODE		ret = SQL_ERROR, result;
-	BOOL		search_pattern, bRetset, outpara_exist;
+	BOOL		search_pattern, bRetset, outpara_exist, esc_failed = FALSE;
 	const char	*like_or_eq, *op_string, *retset;
 	int		ret_col = -1, ext_pos = -1, poid_pos = -1, attid_pos = -1, attname_pos = -1;
 	UInt4		poid = 0, newpoid;
@@ -5784,8 +5899,10 @@ PGAPI_ProcedureColumns(HSTMT hstmt,
 	if (search_pattern)
 	{
 		like_or_eq = likeop;
-		escSchemaName = adjustLikePattern(szProcOwner, cbProcOwner, conn);
-		escProcName = adjustLikePattern(szProcName, cbProcName, conn);
+		escSchemaName = adjustLikePattern(szProcOwner, cbProcOwner, conn,
+										  &esc_failed);
+		escProcName = adjustLikePattern(szProcName, cbProcName, conn,
+										&esc_failed);
 	}
 	else
 	{
@@ -5846,7 +5963,7 @@ PGAPI_ProcedureColumns(HSTMT hstmt,
 	if (escProcName)
 		free(escProcName);
 
-	if (PQExpBufferDataBroken(proc_query))
+	if (PQExpBufferDataBroken(proc_query) || esc_failed)
 	{
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Out of memory in PGAPI_ProcedureColumns()", func);
 		goto cleanup;
@@ -6189,7 +6306,7 @@ PGAPI_Procedures(HSTMT hstmt,
 	QResultClass *res;
 	RETCODE		ret = SQL_ERROR, result;
 	const char	*like_or_eq, *op_string;
-	BOOL	search_pattern;
+	BOOL	search_pattern, esc_failed = FALSE;
 
 	MYLOG(0, "entering... scnm=%p len=%d\n", szProcOwner, cbProcOwner);
 
@@ -6205,8 +6322,10 @@ PGAPI_Procedures(HSTMT hstmt,
 	if (search_pattern)
 	{
 		like_or_eq = likeop;
-		escSchemaName = adjustLikePattern(szProcOwner, cbProcOwner, conn);
-		escProcName = adjustLikePattern(szProcName, cbProcName, conn);
+		escSchemaName = adjustLikePattern(szProcOwner, cbProcOwner, conn,
+										  &esc_failed);
+		escProcName = adjustLikePattern(szProcName, cbProcName, conn,
+										&esc_failed);
 	}
 	else
 	{
@@ -6236,7 +6355,7 @@ PGAPI_Procedures(HSTMT hstmt,
 		appendPQExpBuffer(&proc_query,
 				 " and proname %s'%s'", op_string, escProcName);
 
-	if (PQExpBufferDataBroken(proc_query))
+	if (PQExpBufferDataBroken(proc_query) || esc_failed)
 	{
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Out of memory in PGAPI_Procedures()", func);
 		goto cleanup;
@@ -6354,7 +6473,7 @@ PGAPI_TablePrivileges(HSTMT hstmt,
 	const SQLCHAR *szSchemaName;
 	SQLSMALLINT	cbSchemaName;
 	char		*escSchemaName = NULL, *escTableName = NULL;
-	BOOL		search_pattern;
+	BOOL		search_pattern, esc_failed = FALSE;
 
 	MYLOG(0, "entering... scnm=%p len-%d\n", szTableOwner, cbTableOwner);
 	if (result = SC_initialize_and_recycle(stmt), SQL_SUCCESS != result)
@@ -6407,7 +6526,8 @@ PGAPI_TablePrivileges(HSTMT hstmt,
 	if (search_pattern)
 	{
 		like_or_eq = likeop;
-		escTableName = adjustLikePattern(szTableName, cbTableName, conn);
+		escTableName = adjustLikePattern(szTableName, cbTableName, conn,
+										 &esc_failed);
 	}
 	else
 	{
@@ -6419,7 +6539,8 @@ retry_public_schema:
 	if (escSchemaName)
 		free(escSchemaName);
 	if (search_pattern)
-		escSchemaName = adjustLikePattern(szSchemaName, cbSchemaName, conn);
+		escSchemaName = adjustLikePattern(szSchemaName, cbSchemaName, conn,
+										  &esc_failed);
 	else
 		escSchemaName = simpleCatalogEscape(szSchemaName, cbSchemaName, conn);
 
@@ -6440,7 +6561,7 @@ retry_public_schema:
 		appendPQExpBufferStr(&proc_query, " nspname not in ('pg_catalog', 'information_schema') and");
 
 	appendPQExpBufferStr(&proc_query, " pg_user.usesysid operator(pg_catalog.=) relowner");
-	if (PQExpBufferDataBroken(proc_query))
+	if (PQExpBufferDataBroken(proc_query) || esc_failed)
 	{
 		SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "Out of memory in PGAPI_TablePrivileges()", func);
 		goto cleanup;

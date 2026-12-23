@@ -1,0 +1,13 @@
+connected
+
+-- request "who=bob", name of 3 bytes
+SQL_DESC_NAME: "who"
+Result set:
+hello bob
+
+-- request "=bob", name of 0 bytes
+SQL_DESC_NAME: ""
+SQLExecDirect failed
+42601=ERROR: zero-length delimited identifier at or near """";
+Error while executing the query
+disconnecting

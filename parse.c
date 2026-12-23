@@ -410,6 +410,8 @@ MYLOG(DETAIL_LOG_LEVEL, "entering non-manual result\n");
 	STR_TO_NAME(fi->column_name, QR_get_value_backend_text(col_info->result, k, COLUMNS_COLUMN_NAME));
 
 	fi->columntype = (OID) QR_get_value_backend_int(col_info->result, k, COLUMNS_FIELD_TYPE, NULL);
+	fi->typmod = QR_get_value_backend_int(col_info->result, k,
+										  COLUMNS_ATTTYPMOD, NULL);
 	fi->column_size = QR_get_value_backend_int(col_info->result, k, COLUMNS_PRECISION, NULL);
 	fi->length = QR_get_value_backend_int(col_info->result, k, COLUMNS_LENGTH, NULL);
 	if (str = QR_get_value_backend_text(col_info->result, k, COLUMNS_SCALE), str)
@@ -1128,6 +1130,7 @@ getColumnsInfo(ConnectionClass *conn, TABLE_INFO *wti, OID greloid, StatementCla
 			SC_set_error(stmt, STMT_NO_MEMORY_ERROR, "PGAPI_AllocStmt failed in parse_statement for columns.", __FUNCTION__);
 		goto cleanup;
 	}
+	SC_set_rb_owner((StatementClass *) hcol_stmt, stmt);
 
 	col_stmt = (StatementClass *) hcol_stmt;
 	/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
@@ -1152,7 +1155,7 @@ getColumnsInfo(ConnectionClass *conn, TABLE_INFO *wti, OID greloid, StatementCla
 	{
 		BOOL		coli_exist = FALSE;
 		COL_INFO	*coli = NULL, *ccoli = NULL, *tcoli;
-		int		 k, tmp_refcnt = 0;
+		int		 k;
 		time_t		acctime = 0;
 
 		MYLOG(0, "      Success\n");
@@ -1164,9 +1167,30 @@ getColumnsInfo(ConnectionClass *conn, TABLE_INFO *wti, OID greloid, StatementCla
 				tcoli = conn->col_info[k];
 				if (!tcoli->stale && tcoli->table_oid == greloid)
 				{
-					/* We found appropriate coli object, so we will use it. */
-					coli = tcoli;
-					coli_exist = TRUE;
+					if (1 < tcoli->refcnt)
+					{
+						/*
+						 * Statements on other threads refer to this
+						 * COL_INFO (refcnt > 1) and read its contents
+						 * without the connection lock. Refreshing it in
+						 * place would free contents that they read. Take it
+						 * out of the cache, as CC_clear_col_info() does:
+						 * the last reference frees it. The new column info
+						 * goes in another COL_INFO.
+						 */
+						MYLOG(0, "!!!refcnt %p:%d -> %d\n", tcoli,
+							  tcoli->refcnt, tcoli->refcnt - 1);
+						tcoli->refcnt--;
+						tcoli->acc_time = 0;
+						conn->col_info[k] =
+							conn->col_info[--conn->ntables];
+					}
+					else
+					{
+						/* We found appropriate coli object, use it. */
+						coli = tcoli;
+						coli_exist = TRUE;
+					}
 					break;
 				}
 			}
@@ -1205,9 +1229,10 @@ getColumnsInfo(ConnectionClass *conn, TABLE_INFO *wti, OID greloid, StatementCla
 		}
 		if (coli_exist)
 		{
-			/* We have ready to use coli object. Cleaning it. */
-			tmp_refcnt = coli->refcnt; /* If we found coli with greloid, then some TABLE_INFO objects may have references to it -> save refcnt for them. */
-			tmp_refcnt--; /* Down the road we will increase refcnt again to account for the reference from ConnectionClass object to coli object. */
+			/*
+			 * We have ready to use coli object, which only the
+			 * connection COL_INFO cache table refers to. Cleaning it.
+			 */
 			free_col_info_contents(coli);
 		}
 		else
@@ -1247,7 +1272,6 @@ getColumnsInfo(ConnectionClass *conn, TABLE_INFO *wti, OID greloid, StatementCla
 		}
 		col_info_initialize(coli);
 
-		coli->refcnt = tmp_refcnt;
 		coli->refcnt++; /* Counting one reference to coli object from connection COL_INFO cache table. */
 		coli->result = res;
 		if (res && QR_get_num_cached_tuples(res) > 0)
@@ -1479,6 +1503,7 @@ MYLOG(DETAIL_LOG_LEVEL, "entering fields=" FORMAT_SIZE_T " ntab=%d\n", nfields, 
 		/* the application's SQL_ATTR_QUERY_TIMEOUT applies to the query too */
 		((StatementClass *) pstmt)->options.stmt_timeout =
 			stmt->options.stmt_timeout;
+		SC_set_rb_owner((StatementClass *) pstmt, stmt);
 		oneti = ti[i];
 		ret = PGAPI_PrimaryKeys(pstmt, NULL, 0, NULL, 0, NULL, 0, oneti->table_oid);
 		if (!SQL_SUCCEEDED(ret))

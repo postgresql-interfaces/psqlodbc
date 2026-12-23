@@ -1,0 +1,51 @@
+connected
+
+commit
+enlisted
+Commit succeeded
+enlistment ended
+Result set:
+1
+
+abort
+enlisted
+Abort succeeded
+the statement failed
+HY000=The distributed transaction that the connection is enlisted in was aborted. Unenlist the connection or enlist it in another transaction first.
+enlistment ended
+Result set:
+1
+4
+
+two connections, commit
+enlisted
+enlisted
+Commit succeeded
+rows committed: 2, prepared transactions left: 0
+enlistment ended
+enlistment ended
+Result set:
+1
+4
+5
+6
+
+two connections, abort
+enlisted
+enlisted
+Abort succeeded
+the statement failed
+HY000=The distributed transaction that the connection is enlisted in was aborted. Unenlist the connection or enlist it in another transaction first.
+the statement failed
+HY000=The distributed transaction that the connection is enlisted in was aborted. Unenlist the connection or enlist it in another transaction first.
+enlistment ended
+enlistment ended
+Result set:
+1
+4
+5
+6
+
+TLS mode from PGSSLMODE
+the server does not accept msdtc_tls_only with TLS: skipped
+disconnecting

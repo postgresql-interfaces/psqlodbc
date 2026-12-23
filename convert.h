@@ -33,7 +33,7 @@ int	copy_and_convert_field(StatementClass *stmt,
 			void *value,
 			SQLSMALLINT fCType, int precision,
 			PTR rgbValue, SQLLEN cbValueMax, SQLLEN *pcbValue, SQLLEN *pIndicator,
-			SQLSMALLINT described_ctype);
+			SQLSMALLINT described_ctype, SQLSMALLINT bound_ctype);
 SQLSMALLINT	default_ctype(const ConnectionClass *conn, OID type, int atttypmod);
 
 int		copy_statement_with_parameters(StatementClass *stmt, BOOL);

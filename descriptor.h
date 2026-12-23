@@ -150,6 +150,13 @@ struct IPDFields_
 	SQLULEN			*param_processed_ptr;
 	SQLUSMALLINT		*param_status_ptr;
 	SQLSMALLINT		allocated;
+	/*
+	 * SQL_DESC_COUNT: the records the application can see. It is less
+	 * than allocated while records above it are kept only for the
+	 * parameter types the server described, see
+	 * reset_a_iparameter_binding().
+	 */
+	SQLSMALLINT		desc_count;
 	ParameterImplClass	*parameters;
 };
 

@@ -72,6 +72,29 @@ int main(int argc, char **argv)
 	if (rc == SQL_SUCCESS_WITH_INFO)
 		print_diag("got SUCCESS_WITH_INFO", SQL_HANDLE_STMT, hstmt);
 
+	rc = SQLFreeStmt(hstmt, SQL_CLOSE);
+	if (!SQL_SUCCEEDED(rc))
+	{
+		print_diag("SQLFreeStmt failed", SQL_HANDLE_STMT, hstmt);
+		exit(1);
+	}
+
+	/*
+	 * Several notices from one statement. The driver reports them
+	 * together, separated by semicolons.
+	 */
+	sql = "SELECT raisenotice('one'), raisenotice('two two'),"
+		" raisenotice('three')";
+	rc = SQLExecDirect(hstmt, (SQLCHAR *) sql, SQL_NTS);
+	if (!SQL_SUCCEEDED(rc))
+	{
+		print_diag("SQLExecDirect failed", SQL_HANDLE_STMT, hstmt);
+		exit(1);
+	}
+
+	if (rc == SQL_SUCCESS_WITH_INFO)
+		print_diag("got SUCCESS_WITH_INFO", SQL_HANDLE_STMT, hstmt);
+
 	rc = SQLFreeHandle(SQL_HANDLE_STMT, hstmt);
 	if (!SQL_SUCCEEDED(rc))
 	{

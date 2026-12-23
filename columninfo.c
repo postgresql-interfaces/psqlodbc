@@ -95,6 +95,7 @@ CI_read_fields_from_pgres(ColumnInfoClass *self, PGresult *pgres)
 			case PG_TYPE_TIMESTAMP_NO_TMZONE:
 			case PG_TYPE_TIME:
 			case PG_TYPE_TIME_WITH_TMZONE:
+			case PG_TYPE_BIT:
 				break;
 			default:
 				new_atttypmod -= 4;

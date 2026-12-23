@@ -101,6 +101,7 @@ TESTBINS = exe/connect-test \
 	exe/bindcol-count-limit-test \
 	exe/bookmark-oid-test \
 	exe/bookmark-buffer-length-test \
+	exe/bulkoperations-unparsed-test \
 	exe/close-cursor-savepoint-test \
 	exe/colattribute-stale-cache-test \
 	exe/colinfo-refcnt-test \
@@ -110,14 +111,18 @@ TESTBINS = exe/connect-test \
 	exe/columns-sizes-test \
 	exe/connection-dead-test \
 	exe/connstr-out-truncation-test \
+	exe/connstring-braced-dsn-test \
 	exe/connstring-locale-codeset-test \
 	exe/connstring-long-test \
 	exe/connstring-mbcs-test \
 	exe/connstring-unclosed-brace-test \
+	exe/connstring-value-too-long-test \
 	exe/declare-fetch-add-after-error-test \
 	exe/declare-fetch-fn-escape-test \
 	exe/declare-fetch-move-add-test \
 	exe/declare-fetch-move-test \
+	exe/declare-fetch-move-all-error-test \
+	exe/declare-fetch-rollback-added-rows-test \
 	exe/declare-fetch-rollback-eof-test \
 	exe/declare-fetch-savepoint-test \
 	exe/discard-output-param-test \
@@ -144,8 +149,15 @@ TESTBINS = exe/connect-test \
 	exe/many-cursor-updates-test \
 	exe/wide-output-termination-test \
 	exe/log-secrets-redacted-test \
+	exe/getdata-pieces-log-test \
+	exe/log-effective-user-test \
 	exe/default-ctype-altered-test \
 	exe/default-ctype-more-results-test \
+	exe/default-ctype-reexecute-test \
+	exe/parse-constant-altered-test \
+	exe/default-ctype-altered-columns-test \
+	exe/bit-default-ctype-test \
+	exe/setpos-default-ctype-test \
 	exe/keyset-multistmt-test \
 	exe/keyset-trailing-from-test \
 	exe/many-bulk-adds-test \
@@ -161,10 +173,13 @@ TESTBINS = exe/connect-test \
 	exe/row-array-size-test \
 	exe/search-path-update-test \
 	exe/setpos-extra-column-test \
+	exe/setpos-rowset-size-test \
 	exe/setpos-truncated-value-test \
 	exe/output-param-default-ctype-test \
+	exe/proccall-column-binding-test \
 	exe/output-param-after-comment-test \
 	exe/specialcolumns-schema-test \
+	exe/specialcolumns-default-ctype-test \
 	exe/sslmode-test \
 	exe/stale-parse-test \
 	exe/star-expansion-test \
@@ -179,6 +194,9 @@ TESTBINS = exe/connect-test \
 	exe/positioned-delete-rollback-test \
 	exe/query-timeout-test \
 	exe/inheritance-keyset-test \
+	exe/keyset-rewind-test \
+	exe/keyset-no-columns-test \
+	exe/keyset-reload-error-test \
 	exe/inheritance-rename-test \
 	exe/bulk-bookmark-declare-fetch-test \
 	exe/bulkadd-before-fetch-test \
@@ -212,20 +230,48 @@ TESTBINS = exe/connect-test \
 	exe/declare-fetch-aborted-trans-test \
 	exe/query-timeout-cursor-test \
 	exe/setpos-add-status-test \
-	exe/setpos-add-status-test \
 	exe/declare-fetch-add-rollback-test \
 	exe/added-row-rollback-test \
 	exe/declare-fetch-added-rows-test \
 	exe/declare-fetch-last-test \
 	exe/setpos-refresh-test \
 	exe/rowcount-no-count-test \
-	exe/rowcount-no-count-test \
 	exe/literal-prefix-test \
 	exe/bulkadd-later-result-test \
 	exe/bulk-large-rowset-test \
 	exe/inheritance-column-order-test \
 	exe/diagrecw-second-record-test \
-	exe/diagrecw-second-record-test \
 	exe/parse-log-size-test \
 	exe/param-decimal-point-test \
-	exe/insert-ignored-rows-test
+	exe/insert-ignored-rows-test \
+	exe/rollback-threads-test \
+	exe/colinfo-refresh-threads-test \
+	exe/param-status-threads-test \
+	exe/commit-close-threads-test \
+	exe/param-array-threads-test \
+	exe/inserted-table-threads-test \
+	exe/large-object-zero-oid-test \
+	exe/large-object-putdata-null-test \
+	exe/large-object-interleaved-test \
+	exe/large-object-threads-test \
+	exe/reset-params-lo-test \
+	exe/varbinary-lo-ssp-test \
+	exe/lo-type-lookup-test \
+	exe/catalog-pattern-length-test \
+	exe/statistics-long-name-test \
+	exe/notice-many-test \
+	exe/log-buffer-bounds-test \
+	exe/foreignkeys-lost-connection-test \
+	exe/fetch-error-truncated-test \
+	exe/diagfield-locale-test \
+	exe/wchar-param-length-test \
+	exe/param-name-empty-test \
+	exe/setpos-deleted-row-test \
+	exe/setpos-after-fetch-error-test \
+	exe/rollback-kept-update-test \
+	exe/setpos-rollback-after-commit-test \
+	exe/setpos-separate-indicator-test \
+	exe/moreresults-rollback-test \
+	exe/setpos-several-rows-test \
+	exe/need-data-autocommit-test \
+	exe/msdtc-test

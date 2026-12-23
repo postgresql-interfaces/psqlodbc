@@ -1,0 +1,16 @@
+connected
+SELECT b1 FROM bit_default_ctype: reported as BIT(1), after execution as BIT(1)
+length 1, value 1, bytes behind the SQLCHAR: untouched
+SELECT b5 FROM bit_default_ctype: reported as VARCHAR(5), after execution as VARCHAR(5)
+length 5, value '10101'
+SELECT b8 FROM bit_default_ctype: reported as VARCHAR(8), after execution as VARCHAR(8)
+length 8, value '11110000'
+disconnecting
+connected
+SELECT b1 FROM bit_default_ctype: reported as BIT(1), after execution as BIT(1)
+length 1, value 1, bytes behind the SQLCHAR: untouched
+SELECT b5 FROM bit_default_ctype: reported as VARCHAR(5), after execution as VARCHAR(5)
+length 5, value '10101'
+SELECT b8 FROM bit_default_ctype: reported as VARCHAR(8), after execution as VARCHAR(8)
+length 8, value '11110000'
+disconnecting

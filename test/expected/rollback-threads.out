@@ -1,0 +1,17 @@
+connected
+Protocol=7.4-1, SQLGetData fails while an INSERT succeeds
+SQLGetData returned -1; INSERTs returned 0 0; commit returned 0; rows committed: 2
+disconnecting
+connected
+Protocol=7.4-2, SQLGetData succeeds while an INSERT fails
+SQLGetData returned 0; INSERTs returned 0 -1 0; commit returned 0; rows committed: 2
+disconnecting
+connected
+Protocol=7.4-2, a catalog call fails while SQLGetInfo runs
+2000 rounds: INSERTs failed: 0; commits failed: 0; rows committed: 6000
+disconnecting
+connected
+Parse=1, SQLGetDescField on the IRD, then another thread
+SQLGetDescField returned 0: rollback_threads
+SELECT in the other thread returned 0
+disconnecting

@@ -1,0 +1,50 @@
+connected
+-- SQLSetPos SQL_UPDATE, the value fits
+audit INSERT failed
+HY010=another statement on the connection is waiting for data in SQLSetPos or SQLBulkOperations
+the operation succeeded
+audit INSERT succeeded
+Result set:
+after 1
+-- SQLSetPos SQL_UPDATE, the value is too long
+audit INSERT failed
+HY010=another statement on the connection is waiting for data in SQLSetPos or SQLBulkOperations
+the operation failed
+22001=ERROR: value too long for type character varying(10);
+Error while executing the query
+audit INSERT succeeded
+Result set:
+after 1
+after 2
+-- SQLBulkOperations SQL_ADD, the value is too long
+audit INSERT failed
+HY010=another statement on the connection is waiting for data in SQLSetPos or SQLBulkOperations
+the operation failed
+22001=ERROR: value too long for type character varying(10);
+Error while executing the query
+audit INSERT succeeded
+Result set:
+after 1
+after 2
+after 3
+-- SQLSetPos SQL_UPDATE, cancelled
+audit INSERT succeeded
+Result set:
+after 1
+after 2
+after 3
+after 4
+-- SQLBulkOperations SQL_DELETE_BY_BOOKMARK, without a bookmark
+the operation failed
+HY092=bookmark isn't specified
+audit INSERT succeeded
+Result set:
+after 1
+after 2
+after 3
+after 4
+after 5
+-- a write on another thread while rows are refused
+refused adds: 300 of 300
+acknowledged writes committed: all
+disconnecting

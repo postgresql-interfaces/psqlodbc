@@ -84,7 +84,13 @@ SetDlgStuff(HWND hdlg, const ConnInfo *ci)
 	selidx = -1;
 	for (i = 0; i < sizeof(modetab) / sizeof(modetab[0]); i++)
 	{
-		if (!stricmp(ci->sslmode, modetab[i].modestr))
+		/*
+		 * An unset mode is shown as DEFAULT_SSLMODE. LIBPQ_connect() passes
+		 * that mode unless pqopt names a service, or PGSERVICE or PGSSLMODE
+		 * is set and not empty, see sslmode_is_left_to_libpq().
+		 */
+		if (!stricmp(ci->sslmode[0] ? ci->sslmode : DEFAULT_SSLMODE,
+					 modetab[i].modestr))
 		{
 			selidx = i;
 			break;
@@ -122,9 +128,25 @@ GetDlgStuff(HWND hdlg, ConnInfo *ci)
 	GetDlgItemText(hdlg, IDC_PASSWORD, medium_buf, sizeof(medium_buf));
 	STR_TO_NAME(ci->password, medium_buf);
 	GetDlgItemText(hdlg, IDC_PORT, ci->port, sizeof(ci->port));
+	/*
+	 * These four values are the text the user sees in the dialog, not a
+	 * value that copy_setting() cut. Clear their CI_TOO_LONG_ bits, or
+	 * CC_connect() refuses to connect.
+	 */
+	ci->too_long &= ~(CI_TOO_LONG_SERVER | CI_TOO_LONG_PORT |
+					  CI_TOO_LONG_DATABASE | CI_TOO_LONG_USERNAME);
 	sslposition = (int)(DWORD)SendMessage(GetDlgItem(hdlg, IDC_SSLMODE), CB_GETCURSEL, 0L, 0L);
-	/* CB_ERR (-1) without a selected item: keep the current mode */
-	if (sslposition >= 0 && sslposition < (int) (sizeof(modetab) / sizeof(modetab[0])))
+	/*
+	 * CB_GETCURSEL returns CB_ERR (-1) when the list does not have a
+	 * selected item: keep the current mode. An unset mode is shown as
+	 * the DEFAULT_SSLMODE entry. Keep it unset while that entry is
+	 * selected. A stored "disable" is passed to libpq by LIBPQ_connect()
+	 * and replaces the sslmode of a libpq service.
+	 */
+	if (sslposition >= 0 &&
+		sslposition < (int) (sizeof(modetab) / sizeof(modetab[0])) &&
+		!(ci->sslmode[0] == '\0' &&
+		  stricmp(modetab[sslposition].modestr, DEFAULT_SSLMODE) == 0))
 		STRCPY_FIXED(ci->sslmode, modetab[sslposition].modestr);
 }
 

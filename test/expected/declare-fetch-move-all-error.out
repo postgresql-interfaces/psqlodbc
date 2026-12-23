@@ -1,0 +1,14 @@
+connected
+all rows, last: row 150 is 150
+all rows, last: last row is 300
+all rows, absolute -1: row 150 is 150
+all rows, absolute -1: last row is 300
+failing row, last: row 150 is 150
+failing row, last: scrolling to the last row failed
+
+HY000=move error occurred
+failing row, absolute -1: row 150 is 150
+failing row, absolute -1: scrolling to the last row failed
+
+HY000=move error occurred
+disconnecting

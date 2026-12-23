@@ -194,6 +194,7 @@ int
 main(int argc, char **argv)
 {
 	SQLRETURN	rc;
+	int			scs_off_allowed;
 
 	/* the ANSI DSN of the test setup has the Unicode DSN's name plus _ansi */
 	if (IsAnsi())
@@ -206,6 +207,7 @@ main(int argc, char **argv)
 		printf("Skipped, there is no ANSI DSN\n");
 		return 0;
 	}
+	scs_off_allowed = server_version_lt(conn, 19, 0);
 	test_disconnect();
 
 	exec_on_default_db("DROP DATABASE IF EXISTS " UTF8_DB);
@@ -217,11 +219,14 @@ main(int argc, char **argv)
 	}
 
 	/*
-	 * A backslash ends a literal only with standard_conforming_strings off.
-	 * A server that refuses that setting, as PostgreSQL 19 does, reads every
-	 * value of this test as one literal.
+	 * The values of this test end their literal early only when
+	 * standard_conforming_strings is off. A server that refuses that
+	 * setting, as PostgreSQL 19 does, reads each value as one literal, so
+	 * the test is skipped there. The test decides from the server's
+	 * version whether to skip (see scs_off_allowed). It does not send the
+	 * SET to a server that refuses it.
 	 */
-	if (!exec_on_default_db("SET standard_conforming_strings TO off"))
+	if (!scs_off_allowed)
 	{
 		printf("Skipped, the server refuses "
 			   "standard_conforming_strings off\n");

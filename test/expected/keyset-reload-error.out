@@ -1,0 +1,28 @@
+connected
+Opening a keyset-driven cursor on a table with an inheritance child
+read 96 rows
+SQLFetchScroll failed
+22012=ERROR: division by zero;
+Data Load Error
+row count of the cursor: 101
+
+Deleting row 1 through the cursor
+row 1: 1	25
+
+Fetching rows of the cursor
+row 1: 2	50
+row 1000000: no data
+
+Querying the first rows of the table
+Result set:
+2
+3
+
+Opening a keyset-driven cursor on a table without children
+
+Dropping a column of the cursor
+SQLFetchScroll failed
+42703=ERROR: column "parts" does not exist;
+Prepare for Data Load Error
+row count of the cursor: 100
+disconnecting

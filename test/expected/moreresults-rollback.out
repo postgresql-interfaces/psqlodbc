@@ -1,0 +1,17 @@
+connected
+Case 1: another statement fails and is rolled back
+order 1 is now closed
+on the result of the batch's UPDATE
+the duplicate code was refused, SQLSTATE=23505
+committed
+Result set:
+1	closed
+2	open
+Case 2: the transaction is rolled back
+order 1 is now shipped
+on the result of the batch's UPDATE
+rolled back
+Result set:
+1	closed
+2	open
+disconnecting

@@ -1,0 +1,16 @@
+connected
+uuid = 00000000-0000-0000-0000-00000000000A
+SQL_C_CHAR bytes left = 2
+SQL_C_WCHAR buffers skipped for the ANSI driver
+SELECT 1/0 failed
+statement diagnostic record without room: returned
+SQLGetConnectAttr failed
+connection diagnostic record without room: returned
+disconnecting
+found the log
+what follows the uuid buffer: not in the log
+what follows the zero-length SQL_C_CHAR buffer: not in the log
+what follows the zero-length SQL_C_WCHAR buffer: not in the log
+what follows the wide parameter: not in the log
+what follows the statement diagnostic buffer: not in the log
+what follows the connection diagnostic buffer: not in the log

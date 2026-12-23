@@ -204,7 +204,8 @@ static char parse_datetime(const char *buf, SIMPLE_TIME *st);
 size_t convert_linefeeds(const char *s, char *dst, size_t max, BOOL convlf, BOOL *changed);
 static size_t convert_from_pgbinary(const char *value, char *rgbValue, SQLLEN cbValueMax);
 static int convert_lo(StatementClass *stmt, const void *value, SQLSMALLINT fCType,
-	 PTR rgbValue, SQLLEN cbValueMax, SQLLEN *pcbValue);
+	 PTR rgbValue, SQLLEN cbValueMax, SQLLEN *pcbValue,
+	 SQLLEN *pIndicator);
 static int conv_from_octal(const char *s);
 static SQLLEN pg_bin2hex(const char *src, char *dst, SQLLEN length);
 #ifdef	UNICODE_SUPPORT
@@ -883,7 +884,7 @@ copy_and_convert_field_bindinfo(StatementClass *stmt, OID field_type, int atttyp
 		bic->returntype, bic->precision,
 		(PTR) (bic->buffer + offset), bic->buflen,
 		LENADDR_SHIFT(bic->used, offset), LENADDR_SHIFT(bic->indicator, offset),
-		SC_get_described_ctype(stmt, col));
+		SC_get_described_ctype(stmt, col), bic->described_ctype);
 }
 
 /*
@@ -1342,14 +1343,22 @@ convert_text_field_to_sql_c(GetDataInfo * const gdata, const int current_col,
 				&needbuflen, pgdc, neut_str, field_type,
 				fCType, cbValueMax, conn)))
 			goto cleanup;
+		MYLOG(0, "DEFAULT: len = " FORMAT_LEN ", ptr = '%.*s'\n",
+			  len, (int) len, ptr);
 	}
 	else
 	{
 		ptr = pgdc->ttlbuf;
 		len = pgdc->ttlbufused;
+		/*
+		 * This is a later piece of a value. The whole value was logged with
+		 * its first piece. Logging the whole value again for each piece
+		 * would make the log grow with the square of the value's length.
+		 * The piece returned is logged as rgbValueBindRow.
+		 */
+		MYLOG(0, "DEFAULT: len = " FORMAT_LEN ", data_left = " FORMAT_LEN
+			  "\n", len, pgdc->data_left);
 	}
-
-	MYLOG(0, "DEFAULT: len = " FORMAT_LEN ", ptr = '%.*s'\n", len, (int) len, ptr);
 
 	if (current_col >= 0)
 	{
@@ -1407,13 +1416,17 @@ convert_text_field_to_sql_c(GetDataInfo * const gdata, const int current_col,
 
 #ifdef	UNICODE_SUPPORT
 	if (SQL_C_WCHAR == fCType)
-		MYLOG(0, "    SQL_C_WCHAR, default: len = " FORMAT_LEN ", cbValueMax = " FORMAT_LEN ", rgbValueBindRow = '%s'\n", len, cbValueMax, rgbValueBindRow);
+		MYLOG(0, "    SQL_C_WCHAR, default: len = " FORMAT_LEN
+			  ", cbValueMax = " FORMAT_LEN ", rgbValueBindRow = '%.*s'\n",
+			  len, cbValueMax, (int) copy_len, rgbValueBindRow);
 	else
 #endif /* UNICODE_SUPPORT */
 	if (SQL_C_BINARY == fCType)
 		MYLOG(0, "    SQL_C_BINARY, default: len = " FORMAT_LEN ", cbValueMax = " FORMAT_LEN ", rgbValueBindRow = '%.*s'\n", len, cbValueMax, (int) copy_len, rgbValueBindRow);
 	else
-		MYLOG(0, "    SQL_C_CHAR, default: len = " FORMAT_LEN ", cbValueMax = " FORMAT_LEN ", rgbValueBindRow = '%s'\n", len, cbValueMax, rgbValueBindRow);
+		MYLOG(0, "    SQL_C_CHAR, default: len = " FORMAT_LEN
+			  ", cbValueMax = " FORMAT_LEN ", rgbValueBindRow = '%.*s'\n",
+			  len, cbValueMax, (int) copy_len, rgbValueBindRow);
 
 cleanup:
 	*length_return = len;
@@ -1422,6 +1435,69 @@ cleanup:
 }
 
 /*	This is called by SQLGetData() */
+/*
+ * The C type that SQL_C_DEFAULT stands for when the column's data goes into
+ * the buffer rgbValue of copy_and_convert_field(). Returns 0, with 07006
+ * set on the statement, when the data must not go there.
+ *
+ * The fixed-length C types are stored without looking at cbValueMax, which
+ * ODBC lets the application leave at 0 for them. An application that uses
+ * SQL_C_DEFAULT sizes its buffer for the C type it was told when the column
+ * was described. The fetched column can have another type. The server may
+ * report another type in the reply to Execute. The table may have been
+ * altered before the query text is sent. The statement may have run again
+ * after the column was described. A longer C type would then be written
+ * past the end of the buffer.
+ *
+ * described_ctype is the C type recorded for the column in the described
+ * result, see SC_set_described_ctype(). When it is not 0, the C type must
+ * be equal to it. bound_ctype is the C type recorded in the column's
+ * binding, which can be from an earlier execution or another result. A
+ * fixed-length C type must not be longer than bound_ctype when bound_ctype
+ * is fixed-length, and must not be longer than cbValueMax when cbValueMax
+ * is above 0. The length of bound_ctype applies for every value of
+ * cbValueMax. In a column-wise row array the rows are as far apart as the C
+ * type is long, and ODBC lets an application pass the length of the whole
+ * array as BufferLength.
+ */
+static SQLSMALLINT
+default_ctype_for_buffer(StatementClass *stmt, OID field_type,
+		int atttypmod, SQLLEN cbValueMax,
+		SQLSMALLINT described_ctype, SQLSMALLINT bound_ctype)
+{
+	CSTR func = "copy_and_convert_field";
+	SQLSMALLINT	ctype;
+	SQLLEN		room;
+	Int4		length;
+
+	ctype = default_ctype(SC_get_conn(stmt), field_type, atttypmod);
+	if (0 != described_ctype && described_ctype != ctype)
+	{
+		MYLOG(0, "fCType %d differs from the described C type %d\n",
+			  ctype, described_ctype);
+		SC_set_error(stmt, STMT_RESTRICTED_DATA_TYPE_ERROR,
+			"The data type of the column changed after it was described.",
+			func);
+		return 0;
+	}
+	length = ctype_length(ctype);
+	if (length <= 0)
+		return ctype;
+	room = ctype_length(bound_ctype);
+	if (cbValueMax > 0 && (room <= 0 || cbValueMax < room))
+		room = cbValueMax;
+	if (room > 0 && length > room)
+	{
+		MYLOG(0, "fCType %d needs %d bytes, the buffer has " FORMAT_LEN
+			  "\n", ctype, length, room);
+		SC_set_error(stmt, STMT_RESTRICTED_DATA_TYPE_ERROR,
+			"The column's data does not fit the buffer bound for it.",
+			func);
+		return 0;
+	}
+	return ctype;
+}
+
 int
 copy_and_convert_field(StatementClass *stmt,
 		OID field_type, int atttypmod,
@@ -1429,7 +1505,7 @@ copy_and_convert_field(StatementClass *stmt,
 		SQLSMALLINT fCType, int precision,
 		PTR rgbValue, SQLLEN cbValueMax,
 		SQLLEN *pcbValue, SQLLEN *pIndicator,
-		SQLSMALLINT described_ctype)
+		SQLSMALLINT described_ctype, SQLSMALLINT bound_ctype)
 {
 	CSTR func = "copy_and_convert_field";
 	const char *value = valuei;
@@ -1507,7 +1583,19 @@ copy_and_convert_field(StatementClass *stmt,
 
 	pg_memset(&std_time, 0, sizeof(SIMPLE_TIME));
 
-	MYLOG(0, "field_type = %d, fctype = %d, value = '%s', cbValueMax=" FORMAT_LEN "\n", field_type, fCType, (value == NULL) ? "<NULL>" : value, cbValueMax);
+	/*
+	 * The value is logged with its first piece only, as in
+	 * convert_text_field_to_sql_c().
+	 */
+	if (stmt->current_col >= 0 &&
+		gdata->gdata[stmt->current_col].data_left > 0)
+		MYLOG(0, "field_type = %d, fctype = %d, value continued,"
+			  " cbValueMax=" FORMAT_LEN "\n",
+			  field_type, fCType, cbValueMax);
+	else
+		MYLOG(0, "field_type = %d, fctype = %d, value = '%s',"
+			  " cbValueMax=" FORMAT_LEN "\n", field_type, fCType,
+			  (value == NULL) ? "<NULL>" : value, cbValueMax);
 
 	if (!value)
 	{
@@ -1525,6 +1613,21 @@ MYLOG(0, "null_cvt_date_string=%d\n", conn->connInfo.cvt_null_date_string);
 		     SQL_C_TYPE_DATE == fCType ||
 		     SQL_C_DEFAULT == fCType))
 		{
+			SQLSMALLINT	ctype = fCType;
+
+			/*
+			 * default_ctype_for_buffer() gives the C type that
+			 * SQL_C_DEFAULT stands for, and refuses a C type that the
+			 * buffer cannot hold. The rows of a column-wise array are as
+			 * far apart as that C type is long.
+			 */
+			if (SQL_C_DEFAULT == ctype)
+			{
+				ctype = default_ctype_for_buffer(stmt, field_type,
+						atttypmod, cbValueMax, described_ctype, bound_ctype);
+				if (0 == ctype)
+					return COPY_GENERAL_ERROR;
+			}
 			if (pcbValueBindRow)
 				*pcbValueBindRow = 0;
 			switch (fCType)
@@ -1538,11 +1641,27 @@ MYLOG(0, "null_cvt_date_string=%d\n", conn->connInfo.cvt_null_date_string);
 				case SQL_C_DATE:
 				case SQL_C_TYPE_DATE:
 				case SQL_C_DEFAULT:
-					if (rgbValueBindRow && cbValueMax >= sizeof(DATE_STRUCT))
+					/*
+					 * These are fixed-length C types, for which ODBC
+					 * ignores cbValueMax. With bind_size <= 0,
+					 * rgbValueOffset is bind_row * cbValueMax, which is
+					 * wrong for them. The rows are then as far apart as the
+					 * C type is long, as in the conversion of a value that
+					 * is not NULL.
+					 */
+					if (rgbValue)
 					{
-						pg_memset(rgbValueBindRow, 0, sizeof(DATE_STRUCT));
+						if (bind_size <= 0)
+							rgbValueBindRow = (char *) rgbValue +
+								bind_row * ctype_length(ctype);
+						/*
+						 * SQL_C_DEFAULT of a timestamp column is a
+						 * TIMESTAMP_STRUCT, so clear and report the
+						 * length of the C type, not that of a date.
+						 */
+						pg_memset(rgbValueBindRow, 0, ctype_length(ctype));
 						if (pcbValueBindRow)
-							*pcbValueBindRow = sizeof(DATE_STRUCT);
+							*pcbValueBindRow = ctype_length(ctype);
 					}
 					else
 						result = COPY_RESULT_TRUNCATED;
@@ -1785,7 +1904,9 @@ MYLOG(DETAIL_LOG_LEVEL, "2stime fr=%d\n", std_time.fr);
 			 */
 		case PG_TYPE_LO_UNDEFINED:
 
-			return convert_lo(stmt, value, fCType, rgbValueBindRow, cbValueMax, pcbValueBindRow);
+			return convert_lo(stmt, value, fCType, rgbValueBindRow,
+							  cbValueMax, pcbValueBindRow,
+							  pIndicatorBindRow);
 
 		case 0:
 			break;
@@ -1795,32 +1916,20 @@ MYLOG(DETAIL_LOG_LEVEL, "2stime fr=%d\n", std_time.fr);
 			if (field_type == stmt->hdbc->lobj_type	/* hack until permanent type available */
 			   || (PG_TYPE_OID == field_type && SQL_C_BINARY == fCType && conn->lo_is_domain)
 			   )
-				return convert_lo(stmt, value, fCType, rgbValueBindRow, cbValueMax, pcbValueBindRow);
+				return convert_lo(stmt, value, fCType, rgbValueBindRow,
+							  cbValueMax, pcbValueBindRow,
+							  pIndicatorBindRow);
 	}
 
 	/* Change default into something useable */
 	if (fCType == SQL_C_DEFAULT)
 	{
-		fCType = default_ctype(conn, field_type, atttypmod);
+		fCType = default_ctype_for_buffer(stmt, field_type, atttypmod,
+				cbValueMax, described_ctype, bound_ctype);
+		if (0 == fCType)
+			return COPY_GENERAL_ERROR;
 
 		MYLOG(0, ", SQL_C_DEFAULT: fCType = %d\n", fCType);
-
-		/*
-		 * The fixed-length C types are stored below without looking at
-		 * cbValueMax, which ODBC lets the application leave at 0 for
-		 * them. An application that binds SQL_C_DEFAULT sized its buffer
-		 * for the type it was told at describe time, and the fetched
-		 * column need not have that type: the server may report another
-		 * one in the reply to Execute, or the table may have been altered
-		 * before the query text is sent. So the C type must be the one
-		 * that type stood for.
-		 */
-		if (0 != described_ctype && described_ctype != fCType)
-		{
-			MYLOG(0, "fCType %d differs from the described C type %d\n", fCType, described_ctype);
-			SC_set_error(stmt, STMT_RESTRICTED_DATA_TYPE_ERROR, "The data type of the column changed after it was described.", func);
-			return COPY_GENERAL_ERROR;
-		}
 	}
 
 	text_bin_handling = FALSE;
@@ -1894,7 +2003,7 @@ MYLOG(DETAIL_LOG_LEVEL, "2stime fr=%d\n", std_time.fr);
 				for (i = 0; i < len && i < midsize - 2; i++)
 					midtemp[i] = toupper((UCHAR) neut_str[i]);
 				midtemp[i] = '\0';
-				MYLOG(0, "PG_TYPE_UUID: rgbValueBindRow = '%s'\n", rgbValueBindRow);
+				MYLOG(0, "PG_TYPE_UUID: midtemp = '%s'\n", midtemp);
 				break;
 
 				/*
@@ -3211,6 +3320,17 @@ prepareParametersNoDesc(StatementClass *stmt, BOOL fake_params, BOOL param_cast)
 
 MYLOG(DETAIL_LOG_LEVEL, "entering\n");
 	ccsc = CC_get_client_encoding_code(conn);
+	/*
+	 * A recycled statement can be left without text, for example by a
+	 * catalog function. QP_initialize() gives a missing text the length -1.
+	 * QB_initialize() takes that length as a size_t, and its loop that
+	 * doubles the buffer size does not end.
+	 */
+	if (!stmt->statement)
+	{
+		SC_set_error(stmt, STMT_INTERNAL_ERROR, "No statement string", func);
+		return SQL_ERROR;
+	}
 	qp = &query_org;
 	QP_initialize(qp, stmt, ccsc);
 	qb = &query_crt;
@@ -4336,6 +4456,7 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 	Oid			dummy;
 	ParseToken	pts, *pt = &pts;
 	BOOL		comment_opened = FALSE;
+	int		func_cs_count = 0;
 
 	PT_initialize(pt, qp);
 
@@ -4608,6 +4729,17 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 		BOOL		converted = FALSE;
 		COL_INFO	*coli;
 
+		/*
+		 * conn->schemaIns and conn->tableIns belong to the connection.
+		 * SC_setInsertedTable() frees and replaces them after an INSERT by
+		 * any statement, under the connection lock. Some callers come here
+		 * without that lock, for example to describe the statement. So hold
+		 * the connection lock while the names are read. Without it, another
+		 * thread can free a name while this thread reads it. The lock also
+		 * covers the refcnt of the connection's column info. The cleanup
+		 * label releases the lock when an append fails.
+		 */
+		ENTER_INNER_CONN_CS(conn, func_cs_count);
 #ifdef	NOT_USED  /* lastval() isn't always appropriate */
 		if (PG_VERSION_GE(conn, 8.1))
 		{
@@ -4711,15 +4843,9 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 					}
 				}
 			}
-			{
-				int		entered = 0;
-
-				/* the refcnt of the connection's column info */
-				ENTER_INNER_CONN_CS(conn, entered);
-				TI_ClearObject(pti);
-				CLEANUP_FUNC_CONN_CS(entered, conn);
-			}
+			TI_ClearObject(pti);
 		}
+		CLEANUP_FUNC_CONN_CS(func_cs_count, conn);
 		if (!converted)
 			CVT_APPEND_STR(qb, "NULL");
 		/* skip the rest of @@identity; the caller's loop steps over its last character */
@@ -4986,6 +5112,7 @@ inner_process_tokens(QueryParse *qp, QueryBuild *qb)
 	}
 	retval = SQL_SUCCESS;
 cleanup:
+	CLEANUP_FUNC_CONN_CS(func_cs_count, SC_get_conn(stmt));
 	return retval;
 }
 
@@ -5919,7 +6046,7 @@ MYLOG(DETAIL_LOG_LEVEL, "ipara=%p paramName=%s paramType=%d %d proc_return=%d\n"
 
 #ifdef	UNICODE_SUPPORT
 		case SQL_C_WCHAR:
-MYLOG(0, " C_WCHAR=%d contents=%s(" FORMAT_LEN ")\n", param_ctype, buffer, used);
+MYLOG(0, " C_WCHAR=%d used=" FORMAT_LEN "\n", param_ctype, used);
 			if (NULL == send_buf)
 			{
 				allocbuf = ucs2_to_utf8((SQLWCHAR *) buffer, used > 0 ? used / WCLEN : used, &used, FALSE);
@@ -6351,21 +6478,20 @@ MYLOG(0, "cvt_null_date_string=%d pgtype=%d send_buf=%p\n", conn->connInfo.cvt_n
 					goto cleanup;
 			}
 			/*
-			 * SQL_BINARY and SQL_VARBINARY are bytea unless the target
-			 * is the large object type. The server may describe them as
-			 * another type, such as text for "SELECT ?", and that type
-			 * must not make the bytes fail to convert. A bound buffer
-			 * for an oid target becomes a large object when lo is a
-			 * domain, as for SQL_LONGVARBINARY. A data at execution
-			 * value for oid is sent as bytea: PGAPI_PutData() creates a
-			 * large object only for conn->lobj_type, so the value would
-			 * be sent as lobj_oid 0.
+			 * SQL_BINARY and SQL_VARBINARY values are sent as bytea unless
+			 * the target is the large object type. The server may describe
+			 * such a parameter as another type, such as text
+			 * for "SELECT ?". A value for that type is sent as bytea too.
+			 * It must not fail with "Could not convert binary other than LO
+			 * type". When lo is a domain, a value for an oid target becomes
+			 * a large object, as an SQL_LONGVARBINARY value does.
+			 * PGAPI_PutData() creates that large object for a
+			 * data-at-execution value.
 			 */
 			if (param_pgtype == PG_TYPE_BYTEA ||
 			    (SQL_LONGVARBINARY != param_sqltype &&
 			     param_pgtype != conn->lobj_type &&
-			     !(PG_TYPE_OID == param_pgtype && conn->lo_is_domain &&
-			       !apara->data_at_exec)))
+			     !(PG_TYPE_OID == param_pgtype && conn->lo_is_domain)))
 			{
 				if (0 != (qb->flags & FLGB_BINARY_AS_POSSIBLE))
 				{
@@ -7765,7 +7891,7 @@ pg_hex2bin(const char *src, char *dst, SQLLEN length)
  */
 static int
 convert_lo(StatementClass *stmt, const void *value, SQLSMALLINT fCType, PTR rgbValue,
-		   SQLLEN cbValueMax, SQLLEN *pcbValue)
+		   SQLLEN cbValueMax, SQLLEN *pcbValue, SQLLEN *pIndicator)
 {
 	CSTR	func = "convert_lo";
 	OID			oid;
@@ -7778,12 +7904,28 @@ convert_lo(StatementClass *stmt, const void *value, SQLSMALLINT fCType, PTR rgbV
 	GetDataInfo	*gdata_info = SC_get_GDTI(stmt);
 	int			factor;
 	Int4		toread;
+	int			fd;
+	BOOL		first_call;
+	int			func_cs_count = 0;
 
 	oid = ATOI32U(value);
 	if (0 == oid)
 	{
-		if (pcbValue)
-			*pcbValue = SQL_NULL_DATA;
+		/*
+		 * OID 0 is returned as NULL, and rgbValue is left as it is. As
+		 * with any other NULL in copy_and_convert_field(), the fetch must
+		 * fail when the column does not have an indicator to report the
+		 * NULL. Otherwise the caller would read the untouched buffer as
+		 * the value.
+		 */
+		if (!pIndicator)
+		{
+			SC_set_error(stmt, STMT_RETURN_NULL_WITHOUT_INDICATOR,
+						 "StrLen_or_IndPtr was a null pointer and NULL "
+						 "data was retrieved", func);
+			return COPY_GENERAL_ERROR;
+		}
+		*pIndicator = SQL_NULL_DATA;
 		return COPY_OK;
 	}
 	switch (fCType)
@@ -7805,70 +7947,91 @@ convert_lo(StatementClass *stmt, const void *value, SQLSMALLINT fCType, PTR rgbV
 		left64 = gdata_blob->data_left64;
 	}
 
+	first_call = (!gdata_blob || gdata_blob->data_left64 == -1);
+	if (!first_call && left64 == 0)
+		return COPY_NO_DATA_FOUND;
+
 	/*
-	 * if this is the first call for this column, open the large object
-	 * for reading
+	 * Open the large object for reading in every call. A descriptor is
+	 * valid only until the transaction it was opened in ends, and that
+	 * transaction belongs to the connection. Another statement may have
+	 * ended it since the previous call. The server then gives the same
+	 * descriptor number to the next large object opened, and a read from a
+	 * kept descriptor would return the data of that large object. So a
+	 * descriptor is not kept between calls. Only the offset of the next
+	 * byte to read is kept (data_pos64).
+	 *
+	 * Hold the connection lock from the BEGIN until odbc_lo_close(). Each
+	 * large object function is a separate round trip. Without the lock, a
+	 * statement on another thread can end the transaction between two round
+	 * trips. The read then returns the data of a large object that the
+	 * other statement opened.
 	 */
+	ENTER_INNER_CONN_CS(conn, func_cs_count);
 
-	if (!gdata_blob || gdata_blob->data_left64 == -1)
+	/* begin transaction if needed */
+	if (!CC_is_in_trans(conn))
 	{
-		/* begin transaction if needed */
-		if (!CC_is_in_trans(conn))
+		if (!CC_begin(conn))
 		{
-			if (!CC_begin(conn))
-			{
-				SC_set_error(stmt, STMT_EXEC_ERROR, "Could not begin (in-line) a transaction", func);
-				return COPY_GENERAL_ERROR;
-			}
-		}
-
-		stmt->lobj_fd = odbc_lo_open(conn, oid, INV_READ);
-		if (stmt->lobj_fd < 0)
-		{
-			/*
-			 * The failed lo_open has aborted the transaction.  In
-			 * autocommit mode it is the driver's own (begun above or
-			 * for the cursor), not the application's, so end it here;
-			 * otherwise every later query on this connection fails
-			 * with 25P02 and SQLEndTran can't get rid of it.
-			 */
-			if (CC_does_autocommit(conn))
-				CC_abort(conn);
-			SC_set_error(stmt, STMT_EXEC_ERROR, "Couldnt open large object for reading.", func);
+			LEAVE_INNER_CONN_CS(func_cs_count, conn);
+			SC_set_error(stmt, STMT_EXEC_ERROR,
+						 "Could not begin (in-line) a transaction", func);
 			return COPY_GENERAL_ERROR;
 		}
-
-		/* Get the size */
-		retval = odbc_lo_lseek64(conn, stmt->lobj_fd, 0L, SEEK_END);
-		if (retval >= 0)
-		{
-			left64 = odbc_lo_tell64(conn, stmt->lobj_fd);
-			if (gdata_blob)
-				gdata_blob->data_left64 = left64;
-
-			/* return to beginning */
-			odbc_lo_lseek64(conn, stmt->lobj_fd, 0L, SEEK_SET);
-		}
 	}
-	else if (left64 == 0)
-		return COPY_NO_DATA_FOUND;
-	MYLOG(0, "lo data left = " FORMATI64 "\n", left64);
 
-	if (stmt->lobj_fd < 0)
+	/* lobj_fd >= 0 tells SC_abandon_lo() to end the in-line transaction */
+	stmt->lobj_fd = fd = odbc_lo_open(conn, oid, INV_READ);
+	if (fd < 0)
 	{
-		SC_set_error(stmt, STMT_EXEC_ERROR, "Large object FD undefined for multiple read.", func);
+		/*
+		 * The failed lo_open has aborted the transaction.  In
+		 * autocommit mode it is the driver's own (begun above or
+		 * for the cursor), not the application's, so end it here;
+		 * otherwise every later query on this connection fails
+		 * with 25P02 and SQLEndTran can't get rid of it.
+		 */
+		if (CC_does_autocommit(conn))
+			CC_abort(conn);
+		LEAVE_INNER_CONN_CS(func_cs_count, conn);
+		SC_set_error(stmt, STMT_EXEC_ERROR,
+					 "Couldnt open large object for reading.", func);
 		return COPY_GENERAL_ERROR;
 	}
 
+	if (first_call)
+	{
+		/* Get the size */
+		retval = odbc_lo_lseek64(conn, fd, 0L, SEEK_END);
+		if (retval >= 0)
+		{
+			left64 = odbc_lo_tell64(conn, fd);
+			if (gdata_blob)
+			{
+				gdata_blob->data_left64 = left64;
+				gdata_blob->data_pos64 = 0;
+			}
+
+			/* return to beginning */
+			odbc_lo_lseek64(conn, fd, 0L, SEEK_SET);
+		}
+	}
+	MYLOG(0, "lo data left = " FORMATI64 "\n", left64);
+
 	toread = (Int4) (factor > 1 ? (cbValueMax - 1) / factor : cbValueMax);
-	if (0 >= cbValueMax)
+	/* seek to the offset where the previous call ended */
+	if (!first_call &&
+		odbc_lo_lseek64(conn, fd, gdata_blob->data_pos64, SEEK_SET) < 0)
+		retval = -1;
+	else if (0 >= cbValueMax)
 		retval = 0;
 	else
-		retval = (Int8) odbc_lo_read(conn, stmt->lobj_fd, (char *) rgbValue, toread);
+		retval = (Int8) odbc_lo_read(conn, fd, (char *) rgbValue, toread);
+	odbc_lo_close(conn, fd);
+	LEAVE_INNER_CONN_CS(func_cs_count, conn);
 	if (retval < 0)
 	{
-		odbc_lo_close(conn, stmt->lobj_fd);
-
 		/* commit transaction if needed */
 		if (!ci->drivers.use_declarefetch && CC_does_autocommit(conn))
 		{
@@ -7926,12 +8089,13 @@ convert_lo(StatementClass *stmt, const void *value, SQLSMALLINT fCType, PTR rgbV
 	}
 
 	if (gdata_blob && gdata_blob->data_left64 > 0)
+	{
 		gdata_blob->data_left64 -= retval;
+		gdata_blob->data_pos64 += retval;
+	}
 
 	if (!gdata_blob || gdata_blob->data_left64 == 0)
 	{
-		odbc_lo_close(conn, stmt->lobj_fd);
-
 		/* commit transaction if needed */
 		if (!ci->drivers.use_declarefetch && CC_does_autocommit(conn))
 		{
