@@ -137,7 +137,7 @@ make_string(const SQLCHAR *s, SQLINTEGER len, char *buf, size_t bufsize)
 		return buf;
 	}
 
-MYLOG(DETAIL_LOG_LEVEL, "malloc size=" FORMAT_SIZE_T "\n", length);
+	/* The length is not logged: the string can be a password. */
 	str = malloc(length + 1);
 MYLOG(DETAIL_LOG_LEVEL, "str=%p\n", str);
 	if (!str)

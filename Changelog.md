@@ -7,6 +7,7 @@ Release notes for psqlODBC, converted from docs/release.html and docs/release-7.
 Fixes:
 
 - The debug log shows `xxxxx` in place of two more kinds of text in a connection string that can be a password or part of one. The first is an attribute without an `=`, such as the text after the `;` in `PWD=ab;cd` or the whole of `PWD:abcd`. The driver ignores such an attribute, and the log showed it. The second is a `pqopt` value that libpq cannot parse, such as `pqopt={password=ab cd}`. The log showed the word after the blank, and the error message from libpq, which quotes that word, went to the log and to the application. The driver now masks the quoted text in that message as well.
+- The debug log does not show how long a password is. A password is logged as `xxxxx`, but the log also gave the length of strings with the password in them: SQLDriverConnect logged the length of the completed connection string, the Unicode conversion routines logged the length of every string they convert, which for SQLConnectW includes the password, and at `Debug=3` two more lines gave such a length. These lengths are not logged. The `szConnStrOut` line gives the size of the application's buffer only. On Windows, the DSN setup does not log the length of an attribute value that it skips as too long.
 
 ## 18.00.0010
 

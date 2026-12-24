@@ -149,6 +149,7 @@ TESTBINS = exe/connect-test \
 	exe/many-cursor-updates-test \
 	exe/wide-output-termination-test \
 	exe/log-secrets-redacted-test \
+	exe/log-password-length-test \
 	exe/getdata-pieces-log-test \
 	exe/log-effective-user-test \
 	exe/default-ctype-altered-test \

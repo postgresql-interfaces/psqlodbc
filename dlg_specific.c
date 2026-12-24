@@ -446,7 +446,6 @@ MYLOG(DETAIL_LOG_LEVEL, "force_abbrev=%d abbrev=%d\n", ci->force_abbrev_connstr,
 								   prefixes, sizeof(prefixes), ccsc);
 	hlen = strlen(connect_string);
 	nlen = bufsize - hlen;
-MYLOG(DETAIL_LOG_LEVEL, "hlen=" FORMAT_SSIZE_T "\n", hlen);
 	if (!abbrev)
 	{
 		char	protocol_and[16];
