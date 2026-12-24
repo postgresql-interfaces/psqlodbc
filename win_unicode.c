@@ -133,7 +133,6 @@ char *ucs2_to_utf8(const SQLWCHAR *ucs2str, SQLLEN ilen, SQLLEN *olen, BOOL lowe
 {
 	char *	utf8str;
 	SQLLEN	len = 0;
-MYLOG(0, "%p ilen=" FORMAT_LEN " ", ucs2str, ilen);
 
 	if (!ucs2str)
 	{
@@ -148,7 +147,6 @@ MYLOG(0, "%p ilen=" FORMAT_LEN " ", ucs2str, ilen);
 	}
 	if (ilen < 0)
 		ilen = ucs2strlen(ucs2str);
-MYPRINTF(0, " newlen=" FORMAT_LEN, ilen);
 	utf8str = (char *) malloc(ilen * 4 + 1);
 	if (utf8str)
 	{
@@ -229,8 +227,6 @@ MYPRINTF(0, " newlen=" FORMAT_LEN, ilen);
 		if (olen)
 			*olen = len;
 	}
-/* the length only: the string may be a connection string or a password */
-MYPRINTF(0, " olen=" FORMAT_LEN "\n", len);
 	return utf8str;
 }
 
@@ -269,10 +265,12 @@ utf8_to_ucs2_lf(const char *utf8str, SQLLEN ilen, BOOL lfconv,
 	SQLULEN		rtn, ocount, wcode;
 	const UCHAR *str;
 
-MYLOG(DETAIL_LOG_LEVEL, "ilen=" FORMAT_LEN " bufcount=" FORMAT_ULEN, ilen, bufcount);
 	if (!utf8str)
 		return 0;
-/* not the string: it may be an output connection string */
+/*
+ * The string and its length are not logged: the string can be a
+ * connection string or a password.
+ */
 
 	if (!bufcount)
 		ucs2str = NULL;
@@ -411,7 +409,6 @@ cleanup:
 	}
 	if (ocount < bufcount && ucs2str)
 		ucs2str[ocount] = 0;
-MYPRINTF(DETAIL_LOG_LEVEL, " ocount=" FORMAT_ULEN "\n", ocount);
 	return rtn;
 }
 
@@ -483,7 +480,6 @@ char *ucs4_to_utf8(const UInt4 *ucs4str, SQLLEN ilen, SQLLEN *olen, BOOL lower_i
 {
 	char *	utf8str;
 	SQLLEN	len = 0;
-MYLOG(0, " %p ilen=" FORMAT_LEN "\n", ucs4str, ilen);
 
 	if (!ucs4str)
 	{
@@ -498,7 +494,6 @@ MYLOG(0, " %p ilen=" FORMAT_LEN "\n", ucs4str, ilen);
 	}
 	if (ilen < 0)
 		ilen = ucs4strlen(ucs4str);
-MYLOG(0, " newlen=" FORMAT_LEN "\n", ilen);
 	utf8str = (char *) malloc(ilen * 4 + 1);
 	if (utf8str)
 	{
@@ -572,8 +567,6 @@ MYLOG(0, " newlen=" FORMAT_LEN "\n", ilen);
 		if (olen)
 			*olen = len;
 	}
-/* the length only: the string may be a connection string or a password */
-MYLOG(0, " olen=" FORMAT_LEN "\n", len);
 	return utf8str;
 }
 
@@ -601,10 +594,12 @@ SQLULEN utf8_to_ucs4_lf(const char *utf8str, SQLLEN ilen, BOOL lfconv,
 	SQLULEN		rtn, ocount, wcode;
 	const UCHAR *str;
 
-MYLOG(0, " ilen=" FORMAT_LEN " bufcount=" FORMAT_ULEN "\n", ilen, bufcount);
 	if (!utf8str)
 		return 0;
-/* not the string: it may be an output connection string */
+/*
+ * The string and its length are not logged: the string can be a
+ * connection string or a password.
+ */
 
 	if (!bufcount)
 		ucs4str = NULL;
@@ -734,7 +729,6 @@ cleanup:
 	}
 	if (ocount < bufcount && ucs4str)
 		ucs4str[ocount] = 0;
-MYLOG(0, " ocount=" FORMAT_ULEN "\n", ocount);
 	return rtn;
 }
 
@@ -758,7 +752,6 @@ SQLULEN ucs4_to_ucs2_lf(const unsigned int *ucs4str, SQLLEN ilen,
 	UCHAR * const udt = (UCHAR *) &dmy_wchar;
 	unsigned int	uintdt;
 
-MYLOG(0, " ilen=" FORMAT_LEN " bufcount=" FORMAT_ULEN "\n", ilen, bufcount);
 	if (ilen < 0)
 		ilen = ucs4strlen(ucs4str);
 	if (!ucs2str)	/* only the length is wanted */
@@ -825,7 +818,6 @@ int ucs2_to_ucs4(const SQLWCHAR *ucs2str, SQLLEN ilen, unsigned int *ucs4str, in
 	unsigned int	dmy_uint;
 	UCHAR * const udt = (UCHAR *) &dmy_uint;
 
-MYLOG(0, " ilen=" FORMAT_LEN " bufcount=%d\n", ilen, bufcount);
 	if (ilen < 0)
 		ilen = ucs2strlen(ucs2str);
 	udt[3] = 0;	/* always */

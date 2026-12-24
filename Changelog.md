@@ -2,6 +2,15 @@
 
 Release notes for psqlODBC, converted from docs/release.html and docs/release-7.3.html.
 
+## Unreleased
+
+Fixes:
+
+- The debug log shows `xxxxx` in place of two more kinds of text in a connection string that can be a password or part of one. The first is an attribute without an `=`, such as the text after the `;` in `PWD=ab;cd` or the whole of `PWD:abcd`. The driver ignores such an attribute, and the log showed it. The second is a `pqopt` value that libpq cannot parse, such as `pqopt={password=ab cd}`. The log showed the word after the blank, and the error message from libpq, which quotes that word, went to the log and to the application. The driver now masks the quoted text in that message as well.
+- The debug log does not show how long a password is. A password is logged as `xxxxx`, but the log also gave the length of strings with the password in them: SQLDriverConnect logged the length of the completed connection string, the Unicode conversion routines logged the length of every string they convert, which for SQLConnectW includes the password, and at `Debug=3` two more lines gave such a length. These lengths are not logged. The `szConnStrOut` line gives the size of the application's buffer only. On Windows, the DSN setup does not log the length of an attribute value that it skips as too long.
+- The driver does not use an existing file as its log when other users can open that file. Before, it set the mode of such a file to 0600 and wrote to it. Another local user who can read a file of the user that runs the driver, and can write to the directory of that file, could open the file, move it to the path of the log, and then read the log through the open descriptor. The driver now writes its log to the home directory in that case. On Windows the driver checks the DACL of an existing file in the same way and does not change it.
+- A transaction command run with SQLPrepare and SQLExecute is followed like one run with SQLExecDirect. Before, a prepared `ROLLBACK TO SAVEPOINT` did not restore the keys of a keyset-driven cursor, so a later positioned update or delete could miss its row. A prepared `SAVEPOINT` could be released by the driver's next statement, a statement after a prepared `COMMIT` was not undone by `SQLEndTran(SQL_ROLLBACK)`, and the statements after a prepared `BEGIN` in autocommit mode were each committed.
+
 ## 18.00.0010
 
 This release fixes the following vulnerabilities. All releases before 18.00.0010 are affected unless an entry gives a narrower range.

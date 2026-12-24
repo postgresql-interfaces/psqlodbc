@@ -318,7 +318,11 @@ MYLOG(DETAIL_LOG_LEVEL, "before CC_connect\n");
 
 		if (cbConnStrOutMax > 0)
 			hide_str = hide_password((char *) szConnStrOut);
-		MYLOG(0, "szConnStrOut = '%s' len=" FORMAT_SSIZE_T ",%d\n", NULL_IF_NULL(hide_str), len, cbConnStrOutMax);
+		/*
+		 * len is not logged: it is the length of the string with the
+		 * password in it.
+		 */
+		MYLOG(0, "szConnStrOut = '%s' cbConnStrOutMax=%d\n", NULL_IF_NULL(hide_str), cbConnStrOutMax);
 		if (hide_str)
 			free(hide_str);
 	}

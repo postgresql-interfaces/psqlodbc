@@ -3484,6 +3484,42 @@ int	CC_discard_marked_objects(ConnectionClass *conn)
 	return 1;
 }
 
+/*
+ * Update the connection after a prepared command of the application
+ * succeeded. cmdtag is the command tag the server returned, such as
+ * "SAVEPOINT" or "ROLLBACK". CC_send_query_append() does the same for
+ * the commands it sends.
+ *
+ * Two things break if this is not called:
+ *
+ * - After ROLLBACK TO SAVEPOINT, a keyset-driven cursor keeps the keys
+ *   of rows that the rollback undid. A positioned update or delete
+ *   then misses its row.
+ * - After SAVEPOINT, RELEASE or ROLLBACK, the driver's own savepoint
+ *   may be gone or may sit before the application's savepoint. The
+ *   driver must not release it.
+ */
+void
+CC_on_command_complete(ConnectionClass *self, const char *cmdtag)
+{
+	if (strnicmp(cmdtag, svpcmd, strlen(svpcmd)) == 0 ||
+		strnicmp(cmdtag, rlscmd, strlen(rlscmd)) == 0)
+		self->internal_svp = 0;
+	else if (strnicmp(cmdtag, rbkcmd, strlen(rbkcmd)) == 0)
+	{
+		CC_mark_cursors_doubtful(self);
+		/*
+		 * With this flag set, LIBPQ_update_transaction_status() calls
+		 * CC_on_abort_partial(), which restores the keys of the cursors.
+		 */
+		CC_set_in_error_trans(self);
+		self->internal_svp = 0;
+		self->opt_previous = 0;
+		CC_init_opt_in_progress(self);
+	}
+	LIBPQ_update_transaction_status(self);
+}
+
 static void
 LIBPQ_update_transaction_status(ConnectionClass *self)
 {
@@ -3612,6 +3648,35 @@ sslmode_is_left_to_libpq(const PQconninfoOption *options)
 	return FALSE;
 }
 
+/*
+ * Copy libpq's message for a pqopt that it could not parse to buf, with
+ * the text libpq quotes from pqopt replaced by REDACTED_CONNINFO_VALUE.
+ * That text can be a secret: libpq quotes the word after the blank in
+ * "password=ab cd". The message goes to the debug log as well as to the
+ * application.
+ *
+ * The mask replaces the text from the first double quote to the last
+ * one, because the quoted text can hold a double quote of its own. The
+ * "=" that one message quotes before the text is kept.
+ */
+static void
+copy_pqopt_parse_error(char *buf, size_t buflen, const char *errmsg)
+{
+	static const char missing[] = "missing \"=\" after ";
+	const char *first, *last;
+	size_t		keep = 0;
+
+	if (strncmp(errmsg, missing, sizeof(missing) - 1) == 0)
+		keep = sizeof(missing) - 1;
+	first = strchr(errmsg + keep, '"');
+	last = strrchr(errmsg + keep, '"');
+	if (NULL == first || first == last)
+		snprintf(buf, buflen, "%s", errmsg);
+	else
+		snprintf(buf, buflen, "%.*s\"" REDACTED_CONNINFO_VALUE "%s",
+				 (int) (first - errmsg), errmsg, last);
+}
+
 static int
 LIBPQ_connect(ConnectionClass *self)
 {
@@ -3640,7 +3705,12 @@ LIBPQ_connect(ConnectionClass *self)
 		/* not logged: it may still hold a secret libpq didn't recognize */
 		MYLOG(0, "pqopt could not be parsed\n");
 		if (errmsg != NULL)
-			SPRINTF_FIXED(emsg, "libpq connection parameter error:%s", errmsg);
+		{
+			char	masked[160];
+
+			copy_pqopt_parse_error(masked, sizeof(masked), errmsg);
+			SPRINTF_FIXED(emsg, "libpq connection parameter error:%s", masked);
+		}
 		else
 			STRCPY_FIXED(emsg, "memory error? in PQconninfoParse");
 		CC_set_error(self, CONN_OPENDB_ERROR, emsg, func);

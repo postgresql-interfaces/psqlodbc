@@ -655,7 +655,8 @@ ParseAttributes(LPCSTR lpszAttributes, LPSETUPDLG lpsetupdlg)
 		cbValue = lpsz - lpszStart;
 		if (cbValue >= sizeof(value))
 		{
-			MYLOG(0, "skipping aszKey='%s': its value is " FORMAT_SIZE_T " bytes long\n", aszKey, cbValue);
+			/* not its length: the value can be a password */
+			MYLOG(0, "skipping aszKey='%s': its value is too long\n", aszKey);
 			continue;
 		}
 
