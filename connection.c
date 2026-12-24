@@ -3484,6 +3484,33 @@ int	CC_discard_marked_objects(ConnectionClass *conn)
 	return 1;
 }
 
+/*
+ * Follow a command of the application that completed with the command
+ * tag cmdtag after SQLPrepare and SQLExecute. CC_send_query_append()
+ * does the same for the commands it sends. Without this call the
+ * connection keeps the transaction state from before the command: a
+ * ROLLBACK TO SAVEPOINT leaves the keys of a keyset-driven cursor at the
+ * rows it undid, and the driver releases a savepoint of its own that
+ * a SAVEPOINT, RELEASE or ROLLBACK of the application made invalid.
+ */
+void
+CC_on_command_complete(ConnectionClass *self, const char *cmdtag)
+{
+	if (strnicmp(cmdtag, svpcmd, strlen(svpcmd)) == 0 ||
+		strnicmp(cmdtag, rlscmd, strlen(rlscmd)) == 0)
+		self->internal_svp = 0;
+	else if (strnicmp(cmdtag, rbkcmd, strlen(rbkcmd)) == 0)
+	{
+		CC_mark_cursors_doubtful(self);
+		/* makes LIBPQ_update_transaction_status() undo the changes */
+		CC_set_in_error_trans(self);
+		self->internal_svp = 0;
+		self->opt_previous = 0;
+		CC_init_opt_in_progress(self);
+	}
+	LIBPQ_update_transaction_status(self);
+}
+
 static void
 LIBPQ_update_transaction_status(ConnectionClass *self)
 {

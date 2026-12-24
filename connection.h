@@ -489,6 +489,7 @@ int			CC_send_cancel_request(ConnectionClass *conn);
 void		CC_on_commit(ConnectionClass *conn);
 void		CC_on_abort(ConnectionClass *conn, unsigned int opt);
 void		CC_on_abort_partial(ConnectionClass *conn);
+void		CC_on_command_complete(ConnectionClass *conn, const char *cmdtag);
 void		ProcessRollback(ConnectionClass *conn, BOOL undo, BOOL partial);
 char		*CC_get_current_schema(ConnectionClass *conn);
 int             CC_mark_a_object_to_discard(ConnectionClass *conn, int type, const char *plan);

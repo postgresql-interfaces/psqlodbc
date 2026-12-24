@@ -1,0 +1,41 @@
+connected
+
+-- ROLLBACK TO SAVEPOINT after a positioned update
+updated id=1
+prepared: rollback to before_update
+updated id=1 again
+Result set:
+1	second try
+2	two
+
+-- SAVEPOINT followed by other statements
+prepared: savepoint before_insert
+prepared: rollback to before_insert
+Result set:
+1	one
+2	two
+3	three
+4	four
+
+-- COMMIT followed by SQLEndTran(SQL_ROLLBACK)
+prepared: commit
+Result set:
+1	one
+2	two
+3	three
+4	four
+
+-- BEGIN and ROLLBACK in autocommit mode
+prepared: begin
+Result set:
+1	one
+2	two
+3	three
+4	four
+prepared: rollback
+Result set:
+1	one
+2	two
+3	three
+4	four
+disconnecting

@@ -3616,6 +3616,8 @@ MYLOG(DETAIL_LOG_LEVEL, "get_Result=%p %p\n", res, SC_get_Result(stmt));
 				res->recent_processed_row_count = pg_atoi(rowcount);
 			else
 				res->recent_processed_row_count = -1;
+			/* the error cases do this in handle_pgres_error() */
+			CC_on_command_complete(conn, cmdtag);
 			break;
 
 		case PGRES_EMPTY_QUERY:
