@@ -124,6 +124,35 @@ win_logfile_impersonate(HANDLE client)
 }
 
 /*
+ * Does dacl give access only to trustees of ours, the DACL of
+ * WIN_LOGFILE_SDDL?  A file without a DACL is open to everyone.
+ */
+static BOOL
+win_logfile_is_private(PACL dacl, PACL ours)
+{
+	ACCESS_ALLOWED_ACE	*ace, *our_ace;
+	DWORD	i, j;
+
+	if (NULL == dacl || NULL == ours)
+		return FALSE;
+	for (i = 0; i < dacl->AceCount; i++)
+	{
+		if (!GetAce(dacl, i, (LPVOID *) &ace) ||
+			ACCESS_ALLOWED_ACE_TYPE != ace->Header.AceType)
+			return FALSE;
+		for (j = 0; j < ours->AceCount; j++)
+		{
+			if (GetAce(ours, j, (LPVOID *) &our_ace) &&
+				EqualSid((PSID) &ace->SidStart, (PSID) &our_ace->SidStart))
+				break;
+		}
+		if (j >= ours->AceCount)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/*
  * Open or create a file the way CreateFileA() does with OPEN_ALWAYS, but
  * without waiting for an oplock.  Another user who can create the file first
  * can hold an oplock on it.  An open that breaks an oplock waits until the
@@ -165,7 +194,7 @@ win_logfile_open(const char *filename, PSECURITY_DESCRIPTOR sd, BOOL *existed)
 	 * rights, and FILE_SYNCHRONOUS_IO_NONALERT and FILE_NON_DIRECTORY_FILE
 	 * to the options.
 	 */
-	status = NtCreateFile(&h, GENERIC_WRITE | READ_CONTROL | WRITE_DAC |
+	status = NtCreateFile(&h, GENERIC_WRITE | READ_CONTROL |
 						  FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attr, &iosb,
 						  NULL, FILE_ATTRIBUTE_NORMAL,
 						  FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF,
@@ -194,7 +223,11 @@ win_logfile_open(const char *filename, PSECURITY_DESCRIPTOR sd, BOOL *existed)
  * inherits an ACL that lets every local user read and modify it, so create
  * the file with WIN_LOGFILE_SDDL.  Like the POSIX code, refuse a reparse
  * point, a folder and a file with a second hard link.  Use an existing file
- * only if win_logfile_is_mine() is true for its owner, and reset its DACL.
+ * only if win_logfile_is_mine() is true for its owner and
+ * win_logfile_is_private() is true for its DACL.  A file that others can
+ * open can be a file of this user that another user opened and then moved
+ * to the path.  Setting its DACL does not close that handle, and the other
+ * user reads the log through it.
  * The callers keep the file open for all threads of the process.  So the
  * file is opened as the process even when this thread impersonates a client
  * of a service.  Opened as the client, the file would belong to that client
@@ -232,24 +265,22 @@ win_logfile_fopen(const char *filename)
 	if (existed)
 	{
 		PSID	owner = NULL;
+		PACL	fdacl = NULL;
 		PSECURITY_DESCRIPTOR	fsd = NULL;
 		BOOL	ok;
 
+		/* owner and fdacl point into fsd */
 		ok = (ERROR_SUCCESS == GetSecurityInfo(h, SE_FILE_OBJECT,
-											   OWNER_SECURITY_INFORMATION,
-											   &owner, NULL, NULL, NULL,
+											   OWNER_SECURITY_INFORMATION |
+											   DACL_SECURITY_INFORMATION,
+											   &owner, NULL, &fdacl, NULL,
 											   &fsd) &&
-			  NULL != owner && win_logfile_is_mine(owner));
+			  NULL != owner && win_logfile_is_mine(owner) &&
+			  GetSecurityDescriptorDacl(sd, &present, &dacl,
+										&defaulted) && present &&
+			  win_logfile_is_private(fdacl, dacl));
 		if (fsd)
 			LocalFree(fsd);
-		if (ok)
-			ok = (GetSecurityDescriptorDacl(sd, &present, &dacl,
-											&defaulted) && present &&
-				  ERROR_SUCCESS ==
-				  SetSecurityInfo(h, SE_FILE_OBJECT,
-								  DACL_SECURITY_INFORMATION |
-								  PROTECTED_DACL_SECURITY_INFORMATION,
-								  NULL, NULL, dacl, NULL));
 		if (!ok)
 			goto close_handle;
 	}

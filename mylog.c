@@ -61,19 +61,23 @@
  * (/tmp) and the file name is predictable, so another local user can create
  * the path first. O_NOFOLLOW refuses a symlink, and O_NONBLOCK keeps a FIFO
  * from blocking the open. An existing file is used only if it is a regular
- * file, this user owns it and it has one hard link. With a second hard link
- * the path can be another name for any file that this user owns, and the
- * log would be appended to that file. The mode is set to 0600, so that
- * other users cannot read the query text and connection metadata in the
- * log. On Windows win_logfile_fopen() does the same with an owner-only
- * DACL. The file stays open for all threads of the process, so it must
- * belong to the user the process runs as. A service can switch to the user
- * of each of its clients with seteuid(). A file created then would belong
- * to one client and hold the log of the other clients too. So the file is
- * not opened while the effective user differs from the real one.
- * win_logfile_fopen() opens the file as the process instead. POSIX does not
- * let one thread switch back to the real user for the open. Returning NULL
- * makes the caller use the home directory instead.
+ * file, this user owns it, it has one hard link and its mode gives the
+ * group and others no permission. With a second hard link the path can be
+ * another name for any file that this user owns, and the log would be
+ * appended to that file. A file with a permission for the group or others
+ * can be a file of this user that another user opened and then moved to
+ * the path. Setting its mode to 0600 does not close that descriptor, and
+ * the other user reads the query text and connection metadata in the log
+ * through it. A log that this function created has mode 0600 or less with
+ * any umask. On Windows win_logfile_fopen() does the same with an
+ * owner-only DACL. The file stays open for all threads of the process, so
+ * it must belong to the user the process runs as. A service can switch to
+ * the user of each of its clients with seteuid(). A file created then
+ * would belong to one client and hold the log of the other clients too. So
+ * the file is not opened while the effective user differs from the real
+ * one. win_logfile_fopen() opens the file as the process instead. POSIX
+ * does not let one thread switch back to the real user for the open.
+ * Returning NULL makes the caller use the home directory instead.
  */
 static FILE *
 logfile_fopen(const char *filename)
@@ -96,8 +100,7 @@ logfile_fopen(const char *filename)
 		return NULL;
 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
 		st.st_uid != geteuid() || st.st_nlink != 1 ||
-		((st.st_mode & (S_IRWXG | S_IRWXO)) != 0 &&
-		 fchmod(fd, S_IRUSR | S_IWUSR) != 0) ||
+		(st.st_mode & (S_IRWXG | S_IRWXO)) != 0 ||
 		(flags = fcntl(fd, F_GETFL)) == -1 ||
 		fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) != 0)
 	{
