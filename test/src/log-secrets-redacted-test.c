@@ -87,6 +87,13 @@ static const struct
 	/* the decoded value starts with '{', which libpq refuses */
 	{"pqopt password after a {",
 	 "pqopt={{password=Sx32aaaa}", {"Sx32aaaa"}},
+	/* the driver ignores the part after the ';' */
+	{"PWD with a ; that is not in braces",
+	 "PWD=Sx33aaaa;Sx33bbbb", {"Sx33aaaa", "Sx33bbbb"}},
+	{"PWD with : for =", "PWD:Sx34aaaa", {"Sx34aaaa"}},
+	/* libpq refuses the word after the blank and quotes it in its error */
+	{"pqopt password with a blank in it",
+	 "pqopt={password=Sx35aaaa Sx35bbbb}", {"Sx35aaaa", "Sx35bbbb"}},
 };
 #define NCASES (sizeof(cases) / sizeof(cases[0]))
 

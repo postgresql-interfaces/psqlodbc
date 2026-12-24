@@ -3612,6 +3612,35 @@ sslmode_is_left_to_libpq(const PQconninfoOption *options)
 	return FALSE;
 }
 
+/*
+ * Copy libpq's message for a pqopt that it could not parse to buf, with
+ * the text libpq quotes from pqopt replaced by REDACTED_CONNINFO_VALUE.
+ * That text can be a secret: libpq quotes the word after the blank in
+ * "password=ab cd". The message goes to the debug log as well as to the
+ * application.
+ *
+ * The mask replaces the text from the first double quote to the last
+ * one, because the quoted text can hold a double quote of its own. The
+ * "=" that one message quotes before the text is kept.
+ */
+static void
+copy_pqopt_parse_error(char *buf, size_t buflen, const char *errmsg)
+{
+	static const char missing[] = "missing \"=\" after ";
+	const char *first, *last;
+	size_t		keep = 0;
+
+	if (strncmp(errmsg, missing, sizeof(missing) - 1) == 0)
+		keep = sizeof(missing) - 1;
+	first = strchr(errmsg + keep, '"');
+	last = strrchr(errmsg + keep, '"');
+	if (NULL == first || first == last)
+		snprintf(buf, buflen, "%s", errmsg);
+	else
+		snprintf(buf, buflen, "%.*s\"" REDACTED_CONNINFO_VALUE "%s",
+				 (int) (first - errmsg), errmsg, last);
+}
+
 static int
 LIBPQ_connect(ConnectionClass *self)
 {
@@ -3640,7 +3669,12 @@ LIBPQ_connect(ConnectionClass *self)
 		/* not logged: it may still hold a secret libpq didn't recognize */
 		MYLOG(0, "pqopt could not be parsed\n");
 		if (errmsg != NULL)
-			SPRINTF_FIXED(emsg, "libpq connection parameter error:%s", errmsg);
+		{
+			char	masked[160];
+
+			copy_pqopt_parse_error(masked, sizeof(masked), errmsg);
+			SPRINTF_FIXED(emsg, "libpq connection parameter error:%s", masked);
+		}
 		else
 			STRCPY_FIXED(emsg, "memory error? in PQconninfoParse");
 		CC_set_error(self, CONN_OPENDB_ERROR, emsg, func);

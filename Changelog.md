@@ -2,6 +2,12 @@
 
 Release notes for psqlODBC, converted from docs/release.html and docs/release-7.3.html.
 
+## Unreleased
+
+Fixes:
+
+- The debug log shows `xxxxx` in place of two more kinds of text in a connection string that can be a password or part of one. The first is an attribute without an `=`, such as the text after the `;` in `PWD=ab;cd` or the whole of `PWD:abcd`. The driver ignores such an attribute, and the log showed it. The second is a `pqopt` value that libpq cannot parse, such as `pqopt={password=ab cd}`. The log showed the word after the blank, and the error message from libpq, which quotes that word, went to the log and to the application. The driver now masks the quoted text in that message as well.
+
 ## 18.00.0010
 
 This release fixes the following vulnerabilities. All releases before 18.00.0010 are affected unless an entry gives a narrower range.

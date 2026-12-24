@@ -459,12 +459,14 @@ is_sensitive_conninfo_keyword(const char *keyword, size_t len)
  * quote. Any other value ends at white space. A backslash escapes the
  * next character in both kinds of value.
  *
- * Two kinds of text are masked up to end. The first is the text after a
+ * Three kinds of text are masked up to end. The first is the text after a
  * keyword that is followed by a character other than '=': libpq can read
  * part of it as a value. The second starts at a keyword with a character
  * other than a letter, a digit or '_' in it. libpq refuses the string for
  * such a keyword, and the keyword may be a secret one with a character in
- * front of it, as in "{password".
+ * front of it, as in "{password". The third is a last keyword without an
+ * '=' after it. libpq refuses the string for it too, and it can be the
+ * end of a secret that has a blank in it, as in "password=ab cd".
  *
  * libpq reads a string that starts with "postgresql://" or "postgres://" as
  * a connection URI instead. A URI can hold a password before its '@' and
@@ -516,9 +518,12 @@ mask_conninfo_secrets(const char *p, const char *end, char *o)
 			p++;
 		if (p >= end)
 		{
-			/* a keyword without '=', and no value after it to mask */
-			o = copy_bytes(o, start, p - start);
-			break;
+			/* white space at the end, or a last keyword without '=' */
+			if (0 == keylen)
+				return copy_bytes(o, start, p - start);
+			o = copy_bytes(o, start, keyword - start);
+			return copy_bytes(o, REDACTED_CONNINFO_VALUE,
+							  strlen(REDACTED_CONNINFO_VALUE));
 		}
 		if ('=' != *p)
 		{
@@ -573,8 +578,11 @@ mask_conninfo_secrets(const char *p, const char *end, char *o)
 }
 
 /*
- * The room a masked copy of a string of len bytes needs: every masked
- * value may be shorter than the mask, and each needs an '=' before it.
+ * The room a masked copy of a string of len bytes needs. A mask can stand
+ * for text that is shorter than the mask, even for an empty value. Each
+ * mask but the last takes at least two bytes of the string: a byte it
+ * replaces or the '=' before it, and a ';' or a blank that separates it
+ * from the next one.
  */
 static size_t
 masked_size(size_t len)
@@ -665,7 +673,8 @@ keyword_names_secret(const char *keyword, size_t keylen)
  * REDACTED_CONNINFO_VALUE replaces the whole value, braces included, of
  * any keyword with "pwd" or "pass" in it (PWD, Password, Passwd,
  * sslpassword, ...) and of any keyword the driver does not recognise. It
- * also replaces the secrets libpq reads in the value of pqopt (see
+ * also replaces an attribute without an '=' in it, which the driver
+ * ignores, and the secrets libpq reads in the value of pqopt (see
  * mask_conninfo_secrets()). When braced_end_unsure() is TRUE for a braced
  * value, of any keyword, the mask replaces that value and the rest of the
  * string.
@@ -693,10 +702,22 @@ hide_password(const char *str)
 			p++;
 		if ('=' != *p)
 		{
-			/* an attribute without a value */
+			/*
+			 * An attribute without '='. The driver ignores it, so it can
+			 * be anything: the rest of a password with a ';' in it that
+			 * is not in braces, or the password in "PWD:secret". Blanks
+			 * alone are copied.
+			 */
+			for (keyword = attr; keyword < p; keyword++)
+				if (!isspace((UCHAR) *keyword))
+					break;
+			if (keyword < p)
+				o = copy_bytes(o, REDACTED_CONNINFO_VALUE,
+							   strlen(REDACTED_CONNINFO_VALUE));
+			else
+				o = copy_bytes(o, attr, p - attr);
 			if (*p)
-				p++;
-			o = copy_bytes(o, attr, p - attr);
+				*o++ = *p++;
 			continue;
 		}
 		keylen = p - keyword;
