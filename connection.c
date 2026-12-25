@@ -4200,8 +4200,10 @@ DLL_DECLARE void PgDtc_create_connect_string(void *self, char *connstr, int strs
 	char	xaOptStr[32];
 	char	encoded_pwd[LARGE_REGISTRY_LEN];
 	char	sslmode[sizeof(ci->sslmode)];
+	char	unbraced[sizeof(ci->drivername)];
 	const char *pqopt;
 	int	olen;
+	size_t	namelen;
 
 #if defined(_WIN32) && !defined(_WIN64)
 	/*
@@ -4243,6 +4245,20 @@ DLL_DECLARE void PgDtc_create_connect_string(void *self, char *connstr, int strs
 #endif
 	}
 #endif // _WIN32 &&  !_WIN64
+
+	/*
+	 * A name given as Driver={name} is stored with its braces, and the
+	 * open string puts the name in braces of its own. Take the stored
+	 * pair off. A brace inside the name is refused below.
+	 */
+	namelen = strlen(drivername);
+	if (namelen >= 2 && '{' == drivername[0] &&
+	    '}' == drivername[namelen - 1])
+	{
+		memcpy(unbraced, drivername + 1, namelen - 2);
+		unbraced[namelen - 2] = '\0';
+		drivername = unbraced;
+	}
 
 	*connstr = '\0';
 	if (0 >= ci->xa_opt)	return;
