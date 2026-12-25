@@ -46,6 +46,11 @@ Result set:
 5
 6
 
+connection with Driver={name}
+enlisted
+Commit succeeded
+enlistment ended
+
 TLS mode from PGSSLMODE
 the application's connection uses TLS: yes
 enlisted: the connection of MSDTC uses TLS
