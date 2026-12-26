@@ -169,6 +169,14 @@ main(void)
 #else
 	/* PGCLIENTENCODING would override the locale */
 	unsetenv("PGCLIENTENCODING");
+	/*
+	 * The driver takes the client encoding from these when the locale
+	 * name has no code set, as zh_TW has. setlocale() is called with
+	 * explicit names here, so they are not needed.
+	 */
+	unsetenv("LC_ALL");
+	unsetenv("LC_CTYPE");
+	unsetenv("LANG");
 
 	if (!set_big5_locale("zh_HK") || !set_big5_locale("zh_TW"))
 	{
