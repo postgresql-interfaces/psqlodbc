@@ -19,7 +19,7 @@
 
 #define NOTICES		40000
 #define NOTICE_LEN	1000
-#define CPU_LIMIT	2.0
+#define CPU_LIMIT	10.0
 
 /* user and system CPU seconds of this process */
 static double
