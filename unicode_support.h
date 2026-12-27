@@ -16,8 +16,11 @@
 enum {
 	CONVTYPE_UNKNOWN
 	,WCSTYPE_UTF16_LE
+	,WCSTYPE_UTF16_BE
 	,WCSTYPE_UTF32_LE
+	,WCSTYPE_UTF32_BE
 	,C16TYPE_UTF16_LE
+	,C16TYPE_UTF16_BE
 	};
 char	*ucs2_to_utf8(const SQLWCHAR *ucs2str, SQLLEN ilen, SQLLEN *olen, BOOL tolower);
 SQLULEN	utf8_to_ucs2_lf(const char * utf8str, SQLLEN ilen, BOOL lfconv, SQLWCHAR *ucs2str, SQLULEN buflen, BOOL errcheck);

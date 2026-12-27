@@ -57,6 +57,15 @@ int get_convtype(void)
 					convtype = WCSTYPE_UTF16_LE;
 					use_wcs = TRUE;
 				}
+				else if ('\0' == cdt[0] &&
+				         'a'  == cdt[1] &&
+				         '\0' == cdt[2] &&
+				         '\0' == cdt[3])
+				{
+					MYLOG(0, " UTF-16BE detected\n");
+					convtype = WCSTYPE_UTF16_BE;
+					use_wcs = TRUE;
+				}
 				break;
 			case 4:
 				if ('a'  == cdt[0] &&
@@ -70,6 +79,19 @@ int get_convtype(void)
 				{
 					MYLOG(0, " UTF32-LE detected\n");
 					convtype = WCSTYPE_UTF32_LE;
+					use_wcs = TRUE;
+				}
+				else if ('\0' == cdt[0] &&
+				         '\0' == cdt[1] &&
+				         '\0' == cdt[2] &&
+				         'a'  == cdt[3] &&
+				         '\0' == cdt[4] &&
+				         '\0' == cdt[5] &&
+				         '\0' == cdt[6] &&
+				         '\0' == cdt[7])
+				{
+					MYLOG(0, " UTF32-BE detected\n");
+					convtype = WCSTYPE_UTF32_BE;
 					use_wcs = TRUE;
 				}
 				break;
@@ -89,6 +111,15 @@ int get_convtype(void)
 		{
 			MYLOG(0, " C16_UTF-16LE detected\n");
 			convtype = C16TYPE_UTF16_LE;
+			use_c16 = TRUE;
+		}
+		else if ('\0' == cdt[0] &&
+		         'a'  == cdt[1] &&
+		         '\0' == cdt[2] &&
+		         '\0' == cdt[3])
+		{
+			MYLOG(0, " C16_UTF-16BE detected\n");
+			convtype = C16TYPE_UTF16_BE;
 			use_c16 = TRUE;
 		}
 	}
@@ -732,10 +763,6 @@ cleanup:
 	return rtn;
 }
 
-#define	SURROGATE_CHECK	0xfc
-#define	SURROG1_BYTE	0xd8
-#define	SURROG2_BYTE	0xdc
-
 /*
  * The counts are SQLLEN and SQLULEN, as in utf8_to_ucs2_lf(): with lfconv
  * a value of 2^30 line feeds converts to 2^31 SQLWCHARs, more than an int
@@ -747,9 +774,6 @@ SQLULEN ucs4_to_ucs2_lf(const unsigned int *ucs4str, SQLLEN ilen,
 {
 	SQLULEN		outlen = 0;
 	SQLLEN		i;
-	UCHAR		*ucdt;
-	SQLWCHAR	*sqlwdt, dmy_wchar;
-	UCHAR * const udt = (UCHAR *) &dmy_wchar;
 	unsigned int	uintdt;
 
 	if (ilen < 0)
@@ -758,43 +782,31 @@ SQLULEN ucs4_to_ucs2_lf(const unsigned int *ucs4str, SQLLEN ilen,
 		bufcount = 0;
 	for (i = 0; i < ilen && (uintdt = ucs4str[i]); i++)
 	{
-		sqlwdt = (SQLWCHAR *)&uintdt;
-		ucdt = (UCHAR *)&uintdt;
-		if (0 == sqlwdt[1])
+		if (lfconv && PG_LINEFEED == uintdt &&
+			(i == 0 || PG_CARRIAGE_RETURN != ucs4str[i - 1]))
 		{
-			if (lfconv && PG_LINEFEED == ucdt[0] &&
-				(i == 0 ||
-					PG_CARRIAGE_RETURN != *((UCHAR *)&ucs4str[i - 1]))
-				)
-			{
-				if (outlen < bufcount)
-				{
-					udt[0] = PG_CARRIAGE_RETURN;
-					udt[1] = 0;
-					ucs2str[outlen] = *((SQLWCHAR *) udt);
-				}
-				outlen++;
-			}
 			if (outlen < bufcount)
-				ucs2str[outlen] = sqlwdt[0];
+				ucs2str[outlen] = PG_CARRIAGE_RETURN;
 			outlen++;
-			continue;
 		}
-		sqlwdt[1]--;
-		udt[0] = ((0xfc & ucdt[1]) >> 2) | ((0x3 & ucdt[2]) << 6);
-		//	printf("%02x", udt[0]);
-		udt[1] = SURROG1_BYTE | ((0xc & ucdt[2]) >> 2);
-		//	printf("%02x", udt[1]);
-		if (outlen < bufcount)
-			ucs2str[outlen] = *((SQLWCHAR *)udt);
-		outlen++;
-		udt[0] = ucdt[0];
-		//	printf("%02x", udt[0]);
-		udt[1] = SURROG2_BYTE | (0x3 & ucdt[1]);
-		//	printf("%02x\n", udt[1]);
-		if (outlen < bufcount)
-			ucs2str[outlen] = *((SQLWCHAR *)udt);
-		outlen++;
+		if (uintdt < 0x10000)
+		{
+			if (outlen < bufcount)
+				ucs2str[outlen] = (SQLWCHAR) uintdt;
+			outlen++;
+		}
+		else
+		{
+			uintdt -= 0x10000;
+			if (outlen < bufcount)
+				ucs2str[outlen] = (SQLWCHAR)
+					(surrog1_bits | ((uintdt >> 10) & 0x3ff));
+			outlen++;
+			if (outlen < bufcount)
+				ucs2str[outlen] = (SQLWCHAR)
+					(surrog2_bits | (uintdt & 0x3ff));
+			outlen++;
+		}
 	}
 	if (outlen < bufcount)
 		ucs2str[outlen] = 0;
@@ -812,41 +824,30 @@ SQLULEN ucs4_to_ucs2_lf(const unsigned int *ucs4str, SQLLEN ilen,
 static
 int ucs2_to_ucs4(const SQLWCHAR *ucs2str, SQLLEN ilen, unsigned int *ucs4str, int bufcount)
 {
-	int			outlen = 0, i;
-	UCHAR		*ucdt;
+	int			outlen = 0;
+	SQLLEN		i;
 	SQLWCHAR	sqlwdt;
-	unsigned int	dmy_uint;
-	UCHAR * const udt = (UCHAR *) &dmy_uint;
+	unsigned int	uintdt;
 
 	if (ilen < 0)
 		ilen = ucs2strlen(ucs2str);
-	udt[3] = 0;	/* always */
 	for (i = 0; i < ilen && (sqlwdt = ucs2str[i]); i++)
 	{
-		ucdt = (UCHAR *)(ucs2str + i);
-		//	printf("IN=%x\n", sqlwdt);
-		if ((ucdt[1] & SURROGATE_CHECK) != SURROG1_BYTE)
+		uintdt = (unsigned int) sqlwdt;
+		if (surrog1_bits == (uintdt & surrog_check) &&
+			i + 1 < ilen &&
+			surrog2_bits == (ucs2str[i + 1] & surrog_check))
 		{
-			//	printf("SURROG1=%2x\n", ucdt[1] & SURROG1_BYTE);
-			if (outlen < bufcount)
-			{
-				udt[0] = ucdt[0];
-				udt[1] = ucdt[1];
-				udt[2] = 0;
-				ucs4str[outlen] = *((unsigned int *)udt);
-			}
-			outlen++;
-			continue;
+			unsigned int	surrd1;
+			unsigned int	surrd2;
+
+			surrd1 = (uintdt & ~surrog_check) + surrogate_adjust;
+			surrd2 = (ucs2str[++i] & ~surrog_check);
+			uintdt = (surrd1 << 10) | surrd2;
 		}
-		/* surrogate pair */
-		udt[0] = ucdt[2];
-		udt[1] = (ucdt[3] & 0x3) | ((ucdt[0] & 0x3f) << 2);
-		udt[2] = (((ucdt[0] & 0xc0) >> 6) | ((ucdt[1] & 0x3) << 2)) + 1;
-		// udt[3] = 0; needless
 		if (outlen < bufcount)
-			ucs4str[outlen] = *((unsigned int *)udt);
+			ucs4str[outlen] = uintdt;
 		outlen++;
-		i++;
 	}
 	if (outlen < bufcount)
 		ucs4str[outlen] = 0;
@@ -865,9 +866,11 @@ utf8_to_wcs_lf(const char *utf8str, SQLLEN ilen, BOOL lfconv,
 	switch (get_convtype())
 	{
 		case WCSTYPE_UTF16_LE:
+		case WCSTYPE_UTF16_BE:
 			return utf8_to_ucs2_lf(utf8str, ilen, lfconv,
 				(SQLWCHAR *) wcsstr, bufcount, errcheck);
 		case WCSTYPE_UTF32_LE:
+		case WCSTYPE_UTF32_BE:
 			return utf8_to_ucs4_lf(utf8str, ilen, lfconv,
 				(UInt4 *) wcsstr, bufcount, errcheck);
 	}
@@ -880,8 +883,10 @@ char *wcs_to_utf8(const wchar_t *wcsstr, SQLLEN ilen, SQLLEN *olen, BOOL lower_i
 	switch (get_convtype())
 	{
 		case WCSTYPE_UTF16_LE:
+		case WCSTYPE_UTF16_BE:
 			return ucs2_to_utf8((const SQLWCHAR *) wcsstr, ilen, olen, lower_identifier);
 		case WCSTYPE_UTF32_LE:
+		case WCSTYPE_UTF32_BE:
 			return ucs4_to_utf8((const UInt4 *) wcsstr, ilen, olen, lower_identifier);
 	}
 
