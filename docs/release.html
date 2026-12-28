@@ -10,6 +10,28 @@
 <h1>psqlODBC release notes</h1>
 <hr>
 <ol type="1">
+ <h2><a id="18.00.0011">psqlODBC 18.00.0011 Release</a></h2>
+ Changes:<br />
+ <li>
+  On Windows, a connection made with Driver= in place of a data source can enlist in an MSDTC transaction again. Since 18.00.0007 the enlistment failed with HYC00 (#273)
+ </li>
+ <li>
+  On big-endian machines, the driver converts text between the encoding of the locale and Unicode (#275)
+ </li>
+ <li>
+  The debug log masks two more kinds of connection string text that can hold a password: an attribute without an =, and a pqopt value that libpq cannot parse (#272)
+ </li>
+ <li>
+  The debug log does not show the length of a password, or of a string with the password in it (#272)
+ </li>
+ <li>
+  The driver does not use an existing file as its log when other users can open that file (#272)
+ </li>
+ <li>
+  A transaction command run with SQLPrepare and SQLExecute is followed like one run with SQLExecDirect (#272)
+ </li>
+ The <a href="https://odbc.postgresql.org/changelog/">changelog</a> describes each fix.<br />
+ <hr>
  <h2><a id="18.00.0010">psqlODBC 18.00.0010 Release</a></h2>
  This release fixes the following vulnerabilities. All releases before 18.00.0010 are affected unless an entry gives a narrower range.<br />
  Changes:<br />
