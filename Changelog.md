@@ -2,7 +2,7 @@
 
 Release notes for psqlODBC, converted from docs/release.html and docs/release-7.3.html.
 
-## Unreleased
+## 18.00.0011
 
 Fixes:
 
@@ -11,6 +11,7 @@ Fixes:
 - The driver does not use an existing file as its log when other users can open that file. Before, it set the mode of such a file to 0600 and wrote to it. Another local user who can read a file of the user that runs the driver, and can write to the directory of that file, could open the file, move it to the path of the log, and then read the log through the open descriptor. The driver now writes its log to the home directory in that case. On Windows the driver checks the DACL of an existing file in the same way and does not change it.
 - A transaction command run with SQLPrepare and SQLExecute is followed like one run with SQLExecDirect. Before, a prepared `ROLLBACK TO SAVEPOINT` did not restore the keys of a keyset-driven cursor, so a later positioned update or delete could miss its row. A prepared `SAVEPOINT` could be released by the driver's next statement, a statement after a prepared `COMMIT` was not undone by `SQLEndTran(SQL_ROLLBACK)`, and the statements after a prepared `BEGIN` in autocommit mode were each committed.
 - On Windows, a connection made with `Driver=` in place of a data source can enlist in an MSDTC transaction again. Since 18.00.0007 the enlistment failed with `HYC00` and "the connection settings don't fit in the XA open string". The driver refuses a driver name with a brace in it for the string it gives to MSDTC, and a name given with `Driver=` was checked with its surrounding braces still on. Connections through a data source were not affected.
+- On big-endian machines, the driver converts text between the encoding of the locale and Unicode. Before, it knew only the little-endian layouts of `wchar_t` and `char16_t`, so the conversion failed on such a machine. SQLGetDiagFieldW, for one, then returned `SQL_SUCCESS` with an empty string and a length of 0. This was seen on s390x, ppc64, sparc64 and hppa.
 
 ## 18.00.0010
 
