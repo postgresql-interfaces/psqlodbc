@@ -53,5 +53,6 @@ aliases:
 | Show optional error messages. | OptionalErrors | D7 |
 | Chunk size when executing batches for parameterized SQL statements with arrays of parameters. | BatchSize | D8 |
 | Ignore SQL_ATTR_QUERY_TIMEOUT set using SQLSetStmtAttr(). | IgnoreTimeout | D9 |
+| Set to 1 to prompt for credentials before connecting on Windows. Default is 0. A connection-string value overrides the DSN setting. | PromptForCredentials | DB |
 
 \
