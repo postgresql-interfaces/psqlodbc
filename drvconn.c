@@ -50,6 +50,51 @@ LRESULT CALLBACK dconn_FDriverConnectProc(HWND hdlg, UINT wMsg, WPARAM wParam, L
 RETCODE		dconn_DoDialog(HWND hwnd, ConnInfo *ci);
 
 extern HINSTANCE s_hModule;	/* Saved module handle. */
+
+/*
+ * An opt-in password prompt must not take over authentication that the
+ * application configured through libpq. A named service can supply its
+ * own user, password or authentication method, so leave it to libpq.
+ */
+static BOOL
+libpq_auth_is_configured(const ConnInfo *ci)
+{
+	static const char *const auth_options[] = {
+		"user", "password", "passfile", "service", "gsslib", "krbsrvname",
+		"require_auth", "sslcert", "sslkey"
+	};
+	PQconninfoOption *options, *option;
+	BOOL	configured = FALSE;
+	size_t	i;
+
+	options = PQconninfoParse(SAFE_NAME(ci->pqopt), NULL);
+	if (options == NULL)
+		return TRUE;	/* Let the connection attempt report the parse error. */
+
+	for (option = options; option->keyword && !configured; option++)
+	{
+		const char *value = option->val;
+
+		if ((value == NULL || value[0] == '\0') && option->envvar)
+			value = getenv(option->envvar);
+		if (value == NULL || value[0] == '\0')
+			continue;
+
+		for (i = 0; i < sizeof(auth_options) / sizeof(auth_options[0]); i++)
+		{
+			if (strcmp(option->keyword, auth_options[i]) == 0)
+			{
+				configured = TRUE;
+				break;
+			}
+		}
+		if ((strcmp(option->keyword, "gssencmode") == 0 && strcmp(value, "require") == 0) ||
+			(strcmp(option->keyword, "gssdelegation") == 0 && strcmp(value, "1") == 0))
+			configured = TRUE;
+	}
+	PQconninfoFree(options);
+	return configured;
+}
 #endif
 
 #define	PASSWORD_IS_REQUIRED	1
@@ -201,17 +246,28 @@ MYLOG(DETAIL_LOG_LEVEL, "DriverCompletion=%d\n", fDriverCompletion);
 			/* Fall through */
 
 		case SQL_DRIVER_COMPLETE:
+		{
+			BOOL	prompt_before_connect;
 
 			if (NULL == hwnd)
 				break;
-			if (paramRequired(ci, reqs))
+			prompt_before_connect = !didUI && ci->prompt_for_credentials == 1 &&
+				ci->username[0] == '\0' && SAFE_NAME(ci->password)[0] == '\0' &&
+				!ci->too_long && IsWindow(hwnd) && !libpq_auth_is_configured(ci);
+			if (paramRequired(ci, reqs) || prompt_before_connect)
 			{
 				dialog_result = dconn_DoDialog(hwnd, ci);
 				didUI = TRUE;
 				if (dialog_result != SQL_SUCCESS)
 					return dialog_result;
+				if (prompt_before_connect && ci->username[0] == '\0')
+				{
+					CC_set_error(conn, CONN_OPENDB_ERROR, "Please supply a user name", func);
+					return SQL_ERROR;
+				}
 			}
 			break;
+		}
 #else
 		case SQL_DRIVER_PROMPT:
 		case SQL_DRIVER_COMPLETE:

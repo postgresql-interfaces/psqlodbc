@@ -441,6 +441,19 @@ MYLOG(DETAIL_LOG_LEVEL, "force_abbrev=%d abbrev=%d\n", ci->force_abbrev_connstr,
 		return;
 	}
 
+	if (ci->prompt_for_credentials >= 0)
+	{
+		nlen = bufsize - olen;
+		hlen = snprintf(connect_string + olen, nlen, ";%s=%d",
+						 abbrev ? ABBR_PROMPTFORCREDENTIALS : INI_PROMPTFORCREDENTIALS,
+						 ci->prompt_for_credentials);
+		if (hlen < 0 || hlen >= nlen)
+		{
+			connect_string[0] = '\0';
+			return;
+		}
+	}
+
 	/* extra info */
 	prefixesStr = makeBracketValue(ci->drivers.extra_systable_prefixes,
 								   prefixes, sizeof(prefixes), ccsc);
@@ -838,7 +851,8 @@ static const char *const known_conn_keywords[] = {
 	INI_LOWERCASEIDENTIFIER, ABBR_LOWERCASEIDENTIFIER, INI_KEEPALIVETIME,
 	ABBR_KEEPALIVETIME, INI_KEEPALIVEINTERVAL, ABBR_KEEPALIVEINTERVAL,
 	INI_BATCHSIZE, ABBR_BATCHSIZE, INI_OPTIONAL_ERRORS, ABBR_OPTIONAL_ERRORS,
-	INI_IGNORETIMEOUT, ABBR_IGNORETIMEOUT, INI_SSLMODE, ABBR_SSLMODE,
+	INI_IGNORETIMEOUT, ABBR_IGNORETIMEOUT,
+	INI_PROMPTFORCREDENTIALS, ABBR_PROMPTFORCREDENTIALS, INI_SSLMODE, ABBR_SSLMODE,
 	INI_ABBREVIATE,
 #ifdef	_HANDLE_ENLIST_IN_DTC_
 	INI_XAOPT,
@@ -1031,6 +1045,8 @@ copyConnAttributes(ConnInfo *ci, const char *attribute, const char *value)
 		ci->optional_errors = pg_atoi(value);
 	else if (stricmp(attribute, INI_IGNORETIMEOUT) == 0 || stricmp(attribute, ABBR_IGNORETIMEOUT) == 0)
 		ci->ignore_timeout = pg_atoi(value);
+	else if (stricmp(attribute, INI_PROMPTFORCREDENTIALS) == 0 || stricmp(attribute, ABBR_PROMPTFORCREDENTIALS) == 0)
+		ci->prompt_for_credentials = (pg_atoi(value) == 1);
 	else if (stricmp(attribute, INI_SSLMODE) == 0 || stricmp(attribute, ABBR_SSLMODE) == 0)
 	{
 		/* The value may be enclosed with braces or percent-encoded */
@@ -1449,6 +1465,8 @@ MYLOG(0, "drivername=%s\n", drivername);
 			ci->batch_size = DEFAULT_BATCH_SIZE;
 	if (SQLGetPrivateProfileString(DSN, INI_IGNORETIMEOUT, NULL_STRING, temp, sizeof(temp), ODBC_INI) > 0)
 		ci->ignore_timeout = pg_atoi(temp);
+	if (SQLGetPrivateProfileString(DSN, INI_PROMPTFORCREDENTIALS, NULL_STRING, temp, sizeof(temp), ODBC_INI) > 0)
+		ci->prompt_for_credentials = (pg_atoi(temp) == 1);
 
 	if (SQLGetPrivateProfileString(DSN, INI_SSLMODE, NULL_STRING, temp, sizeof(temp), ODBC_INI) > 0)
 		STRCPY_FIXED(ci->sslmode, temp);
@@ -1747,6 +1765,11 @@ writeDSNinfo(const ConnInfo *ci)
 	ITOA_FIXED(temp, ci->ignore_timeout);
 	SQLWritePrivateProfileString(DSN,
 								 INI_IGNORETIMEOUT,
+								 temp,
+								 ODBC_INI);
+	ITOA_FIXED(temp, ci->prompt_for_credentials);
+	SQLWritePrivateProfileString(DSN,
+								 INI_PROMPTFORCREDENTIALS,
 								 temp,
 								 ODBC_INI);
 	ITOA_FIXED(temp, ci->fetch_refcursors);
@@ -2190,6 +2213,7 @@ CC_conninfo_init(ConnInfo *conninfo, UInt4 option)
 	conninfo->disable_convert_func = -1;
 	conninfo->batch_size = DEFAULT_BATCH_SIZE;
 	conninfo->ignore_timeout = DEFAULT_IGNORETIMEOUT;
+	conninfo->prompt_for_credentials = -1;	/* unset, so omit it from the output string */
 	conninfo->wcs_debug = -1;
 	conninfo->fetch_refcursors = -1;
 #ifdef	_HANDLE_ENLIST_IN_DTC_
@@ -2298,6 +2322,7 @@ CC_copy_conninfo(ConnInfo *ci, const ConnInfo *sci)
 	CORR_VALCPY(keepalive_interval);
 	CORR_VALCPY(batch_size);
 	CORR_VALCPY(ignore_timeout);
+	CORR_VALCPY(prompt_for_credentials);
 	CORR_VALCPY(fetch_refcursors);
 #ifdef	_HANDLE_ENLIST_IN_DTC_
 	CORR_VALCPY(xa_opt);
