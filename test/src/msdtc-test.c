@@ -13,6 +13,9 @@
  * MSDTC opens connections of its own through pgxalib. They must use the
  * TLS mode of the application's connection, even when libpq took that
  * mode from PGSSLMODE, which the MSDTC process does not have.
+ *
+ * A connection made with Driver={name} in place of a data source must
+ * enlist like any other.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -338,6 +341,72 @@ test_tls_mode(void)
 	_putenv("PGSSLMODE=");
 }
 
+/*
+ * Connect with Driver={name} and the settings of the test data source,
+ * and enlist that connection. The settings come from the connection
+ * string that a connection to the data source returns, and the name of
+ * the driver from SQLDataSources().
+ */
+static void
+test_driver_keyword(void)
+{
+	ITransaction *tx;
+	HRESULT		hr;
+	SQLRETURN	rc;
+	HDBC		hdbc = SQL_NULL_HDBC;
+	SQLCHAR		dsn[256], driver[256];
+	char		connstr[4096], completed[4096];
+	const char *settings;
+	SQLUSMALLINT direction = SQL_FETCH_FIRST;
+	int			found = 0;
+
+	printf("\nconnection with Driver={name}\n");
+	while (!found &&
+		   SQL_SUCCEEDED(SQLDataSources(env, direction, dsn, sizeof(dsn),
+										NULL, driver, sizeof(driver), NULL)))
+	{
+		found = (_stricmp((char *) dsn, get_test_dsn()) == 0);
+		direction = SQL_FETCH_NEXT;
+	}
+	if (!found)
+	{
+		printf("the test data source is not listed\n");
+		exit(1);
+	}
+
+	snprintf(connstr, sizeof(connstr), "DSN=%s", get_test_dsn());
+	rc = SQLAllocHandle(SQL_HANDLE_DBC, env, &hdbc);
+	CHECK_CONN_RESULT(rc, "failed to allocate a connection handle", conn);
+	rc = SQLDriverConnect(hdbc, NULL, (SQLCHAR *) connstr, SQL_NTS,
+						  (SQLCHAR *) completed, sizeof(completed), NULL,
+						  SQL_DRIVER_NOPROMPT);
+	CHECK_CONN_RESULT(rc, "SQLDriverConnect failed", hdbc);
+	disconnect_more(hdbc);
+
+	/* the completed string starts with DSN=name; */
+	settings = strchr(completed, ';');
+	if (NULL == settings)
+	{
+		printf("the completed connection string has a DSN only\n");
+		exit(1);
+	}
+	snprintf(connstr, sizeof(connstr), "DRIVER={%s}%s", (char *) driver,
+			 settings);
+	rc = SQLAllocHandle(SQL_HANDLE_DBC, env, &hdbc);
+	CHECK_CONN_RESULT(rc, "failed to allocate a connection handle", conn);
+	rc = SQLDriverConnect(hdbc, NULL, (SQLCHAR *) connstr, SQL_NTS,
+						  NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
+	CHECK_CONN_RESULT(rc, "SQLDriverConnect with Driver= failed", hdbc);
+
+	tx = begin_transaction();
+	enlist(hdbc, tx);
+	hr = ITransaction_Commit(tx, FALSE, 0, 0);
+	printf("Commit %s\n", SUCCEEDED(hr) ? "succeeded" : "failed");
+	ITransaction_Release(tx);
+	end_enlistment(hdbc);
+	disconnect_more(hdbc);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -382,6 +451,7 @@ main(int argc, char **argv)
 	print_table(conn);
 
 	test_two_connections();
+	test_driver_keyword();
 	test_tls_mode();
 
 	exec_ok(conn, "DROP TABLE msdtc_test");
